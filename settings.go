@@ -153,7 +153,6 @@ const (
 	idOpenConfig
 	idOpenLog
 	idQuit
-	idRestoreQuit
 )
 
 // The pages, in the order of the list on the left.
@@ -225,6 +224,7 @@ type settingsWin struct {
 	hotkeyNote, hideHotkeyNote              uintptr
 	hotkeyErr                               [2]string // parse error of the text typed in each shortcut box
 	perAll, perOne, monList, reassert, poll uintptr
+	quit                                    uintptr
 }
 
 // openSettings shows the settings window, or brings it to the front if it is
@@ -600,8 +600,7 @@ func (s *settingsWin) build() {
 	s.button(p, "Open duck.log", pageX+164, y+24, 140, idOpenLog)
 	y += 64 + 14
 	s.group(p, "Quit", pageX, y, pageW, 64)
-	s.button(p, "Quit Duck", pageX+16, y+24, 140, idQuit)
-	s.button(p, "Quit and restore taskbar", pageX+164, y+24, 180, idRestoreQuit)
+	s.quit = s.button(p, quitText(), pageX+16, y+24, 180, idQuit)
 
 	// About
 	p, y = pageAbout, pageY
@@ -640,6 +639,7 @@ func (s *settingsWin) refresh() {
 	s.setTextOnce(s.status, statusText())
 	setCheck(s.pause, paused.Load())
 	setCheck(s.force, forceHide.Load())
+	s.setTextOnce(s.quit, quitText())
 	for i, sl := range hotkeySlots {
 		note, saved := []uintptr{s.hotkeyNote, s.hideHotkeyNote}[i], []string{s.cfg.Hotkey, s.cfg.HideHotkey}[i]
 		text, isErr := "", false
@@ -742,10 +742,6 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 		openFile(filepath.Join(exeDir, logFileName))
 	case id == idQuit:
 		log.Println("settings: quit")
-		pSetEvent.Call(stopEvent)
-	case id == idRestoreQuit:
-		log.Println("settings: quit and restore taskbar")
-		restoreOnExit.Store(true)
 		pSetEvent.Call(stopEvent)
 	}
 }

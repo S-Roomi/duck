@@ -38,7 +38,7 @@ func hideTaskbars(mon uintptr) { setVisible(taskbarsOn(mon), false) }
 func showTaskbars(mon uintptr) { setVisible(taskbarsOn(mon), true) }
 
 // showAllTaskbars shows every taskbar and removes the marker file. It is for
-// crash recovery, --restore and "Quit and Restore taskbar".
+// crash recovery and --restore.
 func showAllTaskbars() {
 	setVisible(taskbarWindows(), true)
 	_ = os.Remove(markerPath())
@@ -355,26 +355,22 @@ func run(cfgPath string) {
 			_ = os.Remove(markerPath())
 			markerOn = false
 		}
+		duckHiding.Store(anyHid) // the Quit item says "and restore taskbar" while true
 	}
 
-	// Clean exit: never leave the taskbar hidden behind us.
-	if restoreOnExit.Load() {
-		// "Quit and Restore taskbar" from the tray: same as --restore.
-		log.Println("exiting, forcing every taskbar to show")
-		showAllTaskbars()
-	} else {
-		restored := false
-		for _, m := range listMonitors(false) {
-			if s := states[m.device]; s != nil && s.weHid {
-				showTaskbars(m.handle)
-				restored = true
-			}
+	// Clean exit: never leave the taskbar hidden behind us. Only the taskbars
+	// Duck hid are shown; --restore forces every one to show.
+	restored := false
+	for _, m := range listMonitors(false) {
+		if s := states[m.device]; s != nil && s.weHid {
+			showTaskbars(m.handle)
+			restored = true
 		}
-		if restored {
-			log.Println("exiting, restoring taskbar")
-		}
-		_ = os.Remove(markerPath())
 	}
+	if restored {
+		log.Println("exiting, restoring taskbar")
+	}
+	_ = os.Remove(markerPath())
 	log.Println("stopped")
 }
 

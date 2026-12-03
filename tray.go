@@ -88,7 +88,6 @@ const (
 	cmdOpenConfig
 	cmdOpenLog
 	cmdQuit
-	cmdRestore
 	cmdPause
 	cmdIgnoreLast
 	cmdForceHide
@@ -158,7 +157,7 @@ var (
 	trayIcon          uintptr
 	trayStopEv        uintptr
 	taskbarCreatedMsg uintptr
-	restoreOnExit     atomic.Bool            // set by the "Quit and Restore taskbar" menu item
+	duckHiding        atomic.Bool            // some taskbar is hidden by Duck right now; written by the main loop
 	paused            atomic.Bool            // set by the "Pause" menu item; read by the main loop
 	forceHide         atomic.Bool            // set by "Keep taskbar hidden" / hide_hotkey: hide whatever is in front
 	reloadConfig      atomic.Bool            // set after the tray edits config.json; the main loop reloads at once
@@ -429,8 +428,7 @@ func showTrayMenu(hwnd uintptr) {
 	appendItem(mfString, cmdOpenConfig, "Open config")
 	appendItem(mfString, cmdOpenLog, "Open log")
 	pAppendMenuW.Call(menu, mfSeparator, 0, 0)
-	appendItem(mfString, cmdRestore, "Quit and Restore taskbar")
-	appendItem(mfString, cmdQuit, "Quit")
+	appendItem(mfString, cmdQuit, quitText())
 
 	var pt struct{ X, Y int32 }
 	pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -477,14 +475,19 @@ func handleTrayCommand(cmd uintptr, lastProc string) {
 		openFile(filepath.Join(exeDir, "config.json"))
 	case cmdOpenLog:
 		openFile(filepath.Join(exeDir, logFileName))
-	case cmdRestore:
-		log.Println("tray: quit and restore taskbar")
-		restoreOnExit.Store(true)
-		pSetEvent.Call(trayStopEv)
 	case cmdQuit:
 		log.Println("tray: quit")
 		pSetEvent.Call(trayStopEv)
 	}
+}
+
+// quitText names the Quit command. Quitting always shows the taskbars Duck
+// hid, so while it is hiding one the text says so.
+func quitText() string {
+	if duckHiding.Load() {
+		return "Quit and restore taskbar"
+	}
+	return "Quit"
 }
 
 // togglePause flips Pause/Resume. It is called from the tray menu and from

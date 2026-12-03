@@ -53,7 +53,7 @@ Click the tray icon, choose Settings... from its menu, or run `duck.exe` again t
 | Apps | The `ignore` and `whitelist` lists |
 | Shortcuts | Both shortcuts, and whether each one is active |
 | Monitors | Every monitor or only the app's monitor (`per_monitor`), and the connected monitors |
-| Advanced | `reassert`, `poll_ms`, open the config or log, Quit |
+| Advanced | `reassert`, `poll_ms`, open the config or log, Quit (same as the tray's Quit) |
 | About | Version, and the folder Duck keeps its files in |
 
 ### Tray icon
@@ -69,8 +69,7 @@ While it runs, Duck shows an icon in the notification area. Hover over it to see
 | Start with Windows | Turns autostart on or off, like `--install-autostart` / `--remove-autostart` |
 | Open config | Opens `config.json` |
 | Open log | Opens `duck.log` |
-| Quit and Restore taskbar | Same as `--restore` |
-| Quit | Same as `--quit` |
+| Quit | Same as `--quit`. Shows any taskbar Duck hid; reads "Quit and restore taskbar" while Duck is hiding one |
 
 ## Config
 
