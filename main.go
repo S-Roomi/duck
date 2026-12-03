@@ -180,6 +180,9 @@ func run(cfgPath string) {
 	cfgMod := modTime(cfgPath)
 
 	stopEv, _, _ := pCreateEventW.Call(0, 1, 0, uintptr(unsafe.Pointer(utf16(stopEventName))))
+	stopEvent = stopEv
+	// A second launch sets this to open the settings window (auto-reset).
+	settingsEv, _, _ := pCreateEventW.Call(0, 0, 0, uintptr(unsafe.Pointer(utf16(settingsEventName))))
 
 	// Ctrl+C / SIGTERM (when run from a console) trigger the same clean exit as --quit.
 	sig := make(chan os.Signal, 1)
@@ -247,8 +250,8 @@ func run(cfgPath string) {
 		setTrayTip(tipText(paused.Load(), forceHide.Load(), hidden, hiddenFor))
 
 		// Wait one poll interval, or less if a pending state is due sooner, so
-		// delays are not rounded up to the poll interval. Wake early on stop or
-		// on a foreground change.
+		// delays are not rounded up to the poll interval. Wake early on stop, on
+		// a foreground change or when a second launch asks for the settings.
 		timeout := cfg.PollMs
 		for _, s := range states {
 			if s.pending != s.applied {
@@ -256,8 +259,12 @@ func run(cfgPath string) {
 				timeout = max(0, min(timeout, int((left+time.Millisecond-1)/time.Millisecond)))
 			}
 		}
-		if waitStopOrWake(stopEv, wakeEv, timeout) {
+		woke := waitAny(timeout, stopEv, wakeEv, settingsEv)
+		if woke == 0 {
 			break
+		}
+		if woke == 2 {
+			openSettings()
 		}
 
 		// Hot-reload config. The tray sets reloadConfig after editing the file,
@@ -456,7 +463,9 @@ func main() {
 	}
 
 	if !singleInstance() {
-		if notifyRunningInstance() {
+		if signalShowSettings() {
+			log.Println("another instance is already running, asked it to open the settings window, exiting")
+		} else if notifyRunningInstance() { // an older Duck without the settings window
 			log.Println("another instance is already running, asked it to show a notification, exiting")
 		} else {
 			log.Println("another instance is already running (without a tray icon), exiting")

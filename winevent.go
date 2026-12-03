@@ -107,10 +107,12 @@ func startForegroundWatcher(ev uintptr) (stop func(), ok bool) {
 	}, true
 }
 
-// waitStopOrWake blocks up to ms for the stop event or the wake event.
-// It returns true if stop was signalled.
-func waitStopOrWake(stopEv, wake uintptr, ms int) bool {
-	hs := [2]uintptr{stopEv, wake}
-	r, _, _ := pWaitForMultipleObjects.Call(2, uintptr(unsafe.Pointer(&hs[0])), 0, uintptr(ms))
-	return r == waitObject0
+// waitAny blocks up to ms for any of the events hs. It returns the index of
+// the first one signalled, or -1 on timeout or error.
+func waitAny(ms int, hs ...uintptr) int {
+	r, _, _ := pWaitForMultipleObjects.Call(uintptr(len(hs)), uintptr(unsafe.Pointer(&hs[0])), 0, uintptr(ms))
+	if i := int(r) - waitObject0; i >= 0 && i < len(hs) {
+		return i
+	}
+	return -1
 }
