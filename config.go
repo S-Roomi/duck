@@ -66,21 +66,10 @@ func loadConfig(path string) (Config, error) {
 // default list is kept and proc is added to it. It returns false if proc was
 // already ignored.
 func addToIgnore(path, proc string) (bool, error) {
-	raw := map[string]json.RawMessage{}
-	data, err := os.ReadFile(path)
-	switch {
-	case err == nil:
-		// Refuse to rewrite a file we cannot parse, so the user's edits are not lost.
-		if err := json.Unmarshal(data, &raw); err != nil {
-			return false, err
-		}
-	case os.IsNotExist(err):
-		data, _ = json.Marshal(defaultConfig())
-		_ = json.Unmarshal(data, &raw)
-	default:
+	raw, err := readRawConfig(path)
+	if err != nil {
 		return false, err
 	}
-
 	list := defaultConfig().Ignore
 	if v, ok := raw["ignore"]; ok {
 		list = nil
@@ -97,22 +86,61 @@ func addToIgnore(path, proc string) (bool, error) {
 	if raw["ignore"], err = json.Marshal(list); err != nil {
 		return false, err
 	}
+	return true, writeRawConfig(path, raw)
+}
 
+// saveConfigKeys sets the given keys in the config file at path. Like
+// addToIgnore it keeps every other key, unknown ones included, and refuses to
+// rewrite a file it cannot parse. The settings window saves through it.
+func saveConfigKeys(path string, kv map[string]any) error {
+	raw, err := readRawConfig(path)
+	if err != nil {
+		return err
+	}
+	for k, v := range kv {
+		if raw[k], err = json.Marshal(v); err != nil {
+			return err
+		}
+	}
+	return writeRawConfig(path, raw)
+}
+
+// readRawConfig reads the config file as raw keys. A missing file reads as
+// the defaults.
+func readRawConfig(path string) (map[string]json.RawMessage, error) {
+	raw := map[string]json.RawMessage{}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		// Refuse to rewrite a file we cannot parse, so the user's edits are not lost.
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return nil, err
+		}
+	case os.IsNotExist(err):
+		data, _ = json.Marshal(defaultConfig())
+		_ = json.Unmarshal(data, &raw)
+	default:
+		return nil, err
+	}
+	return raw, nil
+}
+
+// writeRawConfig writes raw to path. It writes a temp file and renames it
+// over the config, so a reader never sees a half-written file.
+func writeRawConfig(path string, raw map[string]json.RawMessage) error {
 	out, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
-		return false, err
+		return err
 	}
-	// Write a temp file and rename it over the config, so a reader never sees
-	// a half-written file.
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return false, err
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
-		return false, err
+		return err
 	}
-	return true, nil
+	return nil
 }
 
 func writeDefaultConfig(path string) {
