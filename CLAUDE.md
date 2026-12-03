@@ -13,11 +13,13 @@ Duck is a Windows-only Go background process (no visible window, no console; jus
 | `main.go` | `run()` main loop (debounce, reassert, crash marker), command-line options, logging, single instance |
 | `detect.go` | `detectForeground()`: fullscreen test, shell-UI classification (`shellUIProcs`, `shellUIClasses`), ignore/whitelist |
 | `taskbar.go` | Finds `Shell_TrayWnd` / `Shell_SecondaryTrayWnd`, hides with `SW_HIDE`, shows with `SW_SHOWNA` |
-| `winevent.go` | Out-of-context `SetWinEventHook` (foreground, minimize-end) on a locked OS thread with its own message loop; `waitStopOrWake` |
-| `tray.go` | Notification-area icon and right-click menu on its own locked OS thread with a hidden window; icon drawn at runtime (`drawIcon`); autostart state read from the registry |
+| `winevent.go` | Out-of-context `SetWinEventHook` (foreground, minimize-end) on a locked OS thread with its own message loop; `waitAny` |
+| `tray.go` | Notification-area icon (left-click opens settings) and right-click menu on its own locked OS thread with a hidden window; icon drawn at runtime (`drawIcon`, `makeIcon`); autostart state read from the registry |
+| `settings.go` | Settings window (`openSettings`): page list on the left, pages built from standard Win32 controls, on its own locked OS thread that exists only while the window is open; saves each change at once via `saveConfigKeys` |
 | `hotkey.go` | Shortcuts (`hotkeySlots`: `hotkey` for Pause, `hide_hotkey` for Keep taskbar hidden): `parseHotkey()` and `RegisterHotKey` on its own locked OS thread with a message loop (hwnd 0, so `WM_HOTKEY` goes to that thread); re-registers on config reload |
+| `monitors.go` | `listMonitors()` (EnumDisplayMonitors: handle, `\\.\DISPLAYn` device name, primary flag, rect, optional hardware ID) and `matchMonitor()` for config names (`"primary"`, `"secondary"`, `DISPLAY2`, `MONITOR\GSM5B09`); tests in `monitors_test.go` (`go test ./...` runs natively on Windows) |
 | `win32.go` | DLL/proc declarations, structs, constants, `utf16()`, `monitorOf()` |
-| `config.go` | `Config`, defaults, loading, file-change time |
+| `config.go` | `Config`, defaults, loading, file-change time; `saveConfigKeys` / `addToIgnore` edit single keys and keep unknown ones |
 | `version.go` | `version` (set with `-ldflags "-X main.version=vX.Y.Z"`, else `dev` + git commit from build info), `--version` output via the parent console or a message box |
 
 Every `.go` file starts with `//go:build windows`.
@@ -29,6 +31,7 @@ You cannot run the exe from WSL or Linux. Cross-compile and vet:
 ```sh
 gofmt -l .                                    # must print nothing
 GOOS=windows GOARCH=amd64 go vet ./...
+go test ./...                                 # monitor name matching; runs natively on Windows
 GOOS=windows GOARCH=amd64 go build -ldflags "-H=windowsgui -s -w" -o bin/duck.exe
 ```
 
@@ -38,14 +41,15 @@ Go 1.22 (`go.mod`). The user compiles and tests on Windows themselves, so hand c
 
 ## How the main loop works
 
-- The loop waits on the stop event and the WinEvent wake event, with `poll_ms` as a fallback timeout. While a state change is pending, the timeout shrinks so `enter_delay_ms` / `leave_delay_ms` apply exactly.
-- Each tick computes a `target{on, mon}` (`mon` is 0 for "every taskbar", unless `per_monitor` is on). A new target must hold for its delay before it is applied. Shell UI (Start, Search, flyouts, Alt-Tab) uses a delay of 0.
-- `weHid` tracks whether this process hid the taskbar. Never show a taskbar this process didn't hide, and never hide one that something else already hid.
-- `reassert` re-hides the taskbar while the applied state is unchanged and Explorer has shown it again (e.g. after Explorer restarts).
-- `hidden.marker` next to the exe records "taskbar hidden". On startup, a leftover marker means a previous run died while hidden, so all taskbars are shown.
+- The loop waits on the stop event, the WinEvent wake event and the settings event (`Local\Duck.Settings`), with `poll_ms` as a fallback timeout. While a state change is pending, the timeout shrinks so `enter_delay_ms` / `leave_delay_ms` apply exactly.
+- Each tick lists the monitors (`listMonitors`), and `desiredHidden()` returns, per monitor (keyed by device name such as `\\.\DISPLAY1`, not by `HMONITOR`), whether its taskbar should be hidden. With `per_monitor` off, or while Keep taskbar hidden applies, that is every monitor; with it on, only the fullscreen app's monitor. Each monitor has its own `monState` (applied, pending, `weHid`, `forcedHid`, `hiddenFor`, pending timer), advanced by `monState.step()`. A new state must hold for its delay before it is applied. Shell UI (Start, Search, flyouts, Alt-Tab) uses a delay of 0. State of a monitor that disappeared is dropped.
+- `weHid` (per monitor) tracks whether this process hid that taskbar. Never show a taskbar this process didn't hide, and never hide one that something else already hid. A monitor with no taskbar of its own (while others have one) is skipped without taking ownership.
+- `reassert` re-hides a taskbar while its applied state is unchanged and Explorer has shown it again (e.g. after Explorer restarts).
+- `hidden.marker` next to the exe records "some taskbar hidden by us": `run()` writes it when the first monitor is hidden and removes it when none is. `hideTaskbars`/`showTaskbars` don't touch it; `showAllTaskbars()` shows everything and removes it. On startup, a leftover marker means a previous run died while hidden, so all taskbars are shown.
 - `--quit` (old name `--stop`, still accepted) sets a named event. `--restore` stops the running instance, then shows all taskbars.
-- A second launch (mutex already taken) finds the running tray window by class (`Duck.TrayWindow`) and posts it `wmShowRunning`; the tray thread shows a balloon (`NIF_INFO`). The message crosses processes, so it carries no pointers. Without a tray window it only logs and exits.
-- The tray menu's Quit sets the same stop event. "Quit and Restore taskbar" also sets `restoreOnExit`, so `run()` shows every taskbar on the way out.
+- A second launch (mutex already taken) calls `AllowSetForegroundWindow` and sets the settings event; the running instance's loop calls `openSettings()`. This works with `tray_icon` off, which makes it the way to reach the window then. If the event doesn't exist (an older Duck is running), it falls back to finding the tray window by class (`Duck.TrayWindow`) and posting it `wmShowRunning`, which shows a balloon (`NIF_INFO`). That message crosses processes, so it carries no pointers.
+- The settings window (`settings.go`) is built from standard controls (no owner-draw) on purpose: keyboard (Tab, Enter, Esc via `IsDialogMessage`) and screen readers work for free. Visual styles come from an activation context on shell32.dll's comctl32 v6 manifest (resource 124), since a stdlib-only build has no manifest; if that fails, controls fall back to the classic look and the log says so. Comctl32 must first be loaded while that context is active. Changes are saved at once: checkboxes on click, text boxes on focus loss / Enter (and on close). Each save sets `reloadConfig` and the wake event. Pause and Keep taskbar hidden are not saved; the window polls them (and the tooltip state, and whether each hotkey registered) with a 500 ms timer.
+- The tray menu's Quit (and the settings window's) sets the same stop event; `run()` shows the taskbars it hid on the way out. There is no separate "Quit and restore" any more: the main loop keeps `duckHiding` up to date and `quitText()` labels Quit "Quit and restore taskbar" while it is true. Forcing every taskbar to show is `--restore` only.
 - The tray menu's Pause/Resume and the `hotkey` shortcut both call `togglePause()`, which flips the `paused` atomic and sets the wake event. The hotkey uses `RegisterHotKey` (allowed with anti-cheat; it is not a keyboard hook). While paused, the loop's target is "off" with a delay of 0, so a taskbar Duck hid comes back at once and nothing new is hidden.
 - "Keep taskbar hidden" (tray item and `hide_hotkey`) calls `toggleForceHide()`, which flips the `forceHide` atomic. While it is on, the target is "on" for every taskbar (`mon` 0) whatever is in front, with a delay of 0, except while shell UI is in front. Pause wins over it. `forcedHid` remembers that the applied hide came from it, so turning it off shows the taskbar without the leave delay. Like Pause, it is not saved.
 - `tray_icon` is applied on config reload too: `setTray()` in `run()` calls `startTray()` or the stop func it returned. The tray thread resets `trayHwnd` and `trayIcon` when it ends, and `RegisterClassExW` failing on a restart is expected (the class is still registered).

@@ -31,6 +31,7 @@ var (
 	pAppendMenuW            = user32.NewProc("AppendMenuW")
 	pTrackPopupMenu         = user32.NewProc("TrackPopupMenu")
 	pDestroyMenu            = user32.NewProc("DestroyMenu")
+	pSetMenuDefaultItem     = user32.NewProc("SetMenuDefaultItem")
 	pSetForegroundWindow    = user32.NewProc("SetForegroundWindow")
 	pGetCursorPos           = user32.NewProc("GetCursorPos")
 	pGetSystemMetrics       = user32.NewProc("GetSystemMetrics")
@@ -87,10 +88,10 @@ const (
 	cmdOpenConfig
 	cmdOpenLog
 	cmdQuit
-	cmdRestore
 	cmdPause
 	cmdIgnoreLast
 	cmdForceHide
+	cmdSettings
 )
 
 type wndClassEx struct {
@@ -156,7 +157,7 @@ var (
 	trayIcon          uintptr
 	trayStopEv        uintptr
 	taskbarCreatedMsg uintptr
-	restoreOnExit     atomic.Bool            // set by the "Quit and Restore taskbar" menu item
+	duckHiding        atomic.Bool            // some taskbar is hidden by Duck right now; written by the main loop
 	paused            atomic.Bool            // set by the "Pause" menu item; read by the main loop
 	forceHide         atomic.Bool            // set by "Keep taskbar hidden" / hide_hotkey: hide whatever is in front
 	reloadConfig      atomic.Bool            // set after the tray edits config.json; the main loop reloads at once
@@ -169,7 +170,10 @@ var (
 var trayWndProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr) uintptr {
 	switch msg {
 	case wmTrayNotify:
-		if lParam == wmRButtonUp || lParam == wmLButtonUp {
+		switch lParam {
+		case wmLButtonUp:
+			openSettings()
+		case wmRButtonUp:
 			showTrayMenu(hwnd)
 		}
 		return 0
@@ -340,7 +344,7 @@ func showRunningBalloon() {
 	nid := trayData()
 	nid.UFlags = nifInfo
 	nid.DwInfoFlags = niifInfo
-	text := "Right-click the Duck icon in the notification area for options."
+	text := "Click the Duck icon in the notification area for settings."
 	if paused.Load() {
 		text = "Hiding is paused. " + text
 	}
@@ -384,6 +388,9 @@ func showTrayMenu(hwnd uintptr) {
 	}
 	appendItem(mfString|mfGrayed, 0, "Duck "+versionString())
 	pAppendMenuW.Call(menu, mfSeparator, 0, 0)
+	appendItem(mfString, cmdSettings, "Settings...")
+	pSetMenuDefaultItem.Call(menu, cmdSettings, 0) // bold, like a left-click does
+	pAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	pauseText := "Pause"
 	if paused.Load() {
 		pauseText = "Resume"
@@ -421,8 +428,7 @@ func showTrayMenu(hwnd uintptr) {
 	appendItem(mfString, cmdOpenConfig, "Open config")
 	appendItem(mfString, cmdOpenLog, "Open log")
 	pAppendMenuW.Call(menu, mfSeparator, 0, 0)
-	appendItem(mfString, cmdRestore, "Quit and Restore taskbar")
-	appendItem(mfString, cmdQuit, "Quit")
+	appendItem(mfString, cmdQuit, quitText())
 
 	var pt struct{ X, Y int32 }
 	pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -457,6 +463,8 @@ func handleTrayCommand(cmd uintptr, lastProc string) {
 		lastFullscreen.Store(nil)
 		reloadConfig.Store(true)
 		pSetEvent.Call(wakeEv)
+	case cmdSettings:
+		openSettings()
 	case cmdPause:
 		togglePause("tray")
 	case cmdForceHide:
@@ -467,14 +475,19 @@ func handleTrayCommand(cmd uintptr, lastProc string) {
 		openFile(filepath.Join(exeDir, "config.json"))
 	case cmdOpenLog:
 		openFile(filepath.Join(exeDir, logFileName))
-	case cmdRestore:
-		log.Println("tray: quit and restore taskbar")
-		restoreOnExit.Store(true)
-		pSetEvent.Call(trayStopEv)
 	case cmdQuit:
 		log.Println("tray: quit")
 		pSetEvent.Call(trayStopEv)
 	}
+}
+
+// quitText names the Quit command. Quitting always shows the taskbars Duck
+// hid, so while it is hiding one the text says so.
+func quitText() string {
+	if duckHiding.Load() {
+		return "Quit and restore taskbar"
+	}
+	return "Quit"
 }
 
 // togglePause flips Pause/Resume. It is called from the tray menu and from
@@ -545,11 +558,15 @@ func autostartEnabled() bool {
 }
 
 // makeTrayIcon draws a small grey duck, since the exe has no icon resource. Returns 0 on failure (Windows then shows a blank icon).
-func makeTrayIcon() uintptr {
-	w, _, _ := pGetSystemMetrics.Call(smCxSmIcon)
-	h, _, _ := pGetSystemMetrics.Call(smCySmIcon)
+func makeTrayIcon() uintptr { return makeIcon(smCxSmIcon, smCySmIcon, 16) }
+
+// makeIcon draws the duck at the size of the system metrics mw x mh (small or
+// large icon), or fallback pixels square if they are unknown. Returns 0 on failure.
+func makeIcon(mw, mh uintptr, fallback uintptr) uintptr {
+	w, _, _ := pGetSystemMetrics.Call(mw)
+	h, _, _ := pGetSystemMetrics.Call(mh)
 	if w == 0 || h == 0 {
-		w, h = 16, 16
+		w, h = fallback, fallback
 	}
 	bi := bitmapInfoHeader{BiWidth: int32(w), BiHeight: -int32(h), BiPlanes: 1, BiBitCount: 32}
 	bi.BiSize = uint32(unsafe.Sizeof(bi))
