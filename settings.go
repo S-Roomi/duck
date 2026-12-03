@@ -153,6 +153,8 @@ const (
 	idWhiteRemove
 	idHotkey
 	idHideHotkey
+	idHotkeyClear
+	idHideHotkeyClear
 	idPerAll
 	idPerOne
 	idReassert
@@ -233,9 +235,10 @@ type settingsWin struct {
 	ignoreList, ignoreEdit                  uintptr
 	whiteList, whiteEdit                    uintptr
 	alwaysList, alwaysCombo                 uintptr
-	hotkeyEdit, hideHotkeyEdit              uintptr
-	hotkeyNote, hideHotkeyNote              uintptr
-	hotkeyErr                               [2]string // parse error of the text typed in each shortcut box
+	hkBox, hkNote                           [len(hotkeySlots)]uintptr // shortcut boxes (shortcutbox.go) and the line under each
+	hkMsg                                   [len(hotkeySlots)]string  // problem with the last keys pressed in each box
+	hkFocus                                 int                       // shortcut box with the focus, -1 if none
+	hkRecording                             bool                      // that box is taking key presses (Esc and Enter included)
 	perAll, perOne, monList, reassert, poll uintptr
 	quit                                    uintptr
 }
@@ -400,6 +403,7 @@ func runSettingsWindow() {
 		pDispatchMessageW.Call(uintptr(unsafe.Pointer(&m)))
 	}
 	settingsHwnd.Store(0)
+	holdHotkeys(false) // in case a shortcut box still had the focus
 	sw = nil
 	log.Println("settings: closed")
 }
@@ -434,6 +438,10 @@ var settingsWndProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr
 		bg := uintptr(colorWindow)
 		if lParam == s.status || lParam == s.nav {
 			bg = colorBtnFace
+		}
+		if lParam != 0 && lParam == s.recordingBox() {
+			pSetBkColor.Call(wParam, recordingColor)
+			return recordingBrush
 		}
 		c, _, _ := pGetSysColor.Call(bg)
 		pSetBkColor.Call(wParam, c)
@@ -588,18 +596,19 @@ func (s *settingsWin) build() {
 	s.button(p, "Add", pageX+pageW-72, y+267, 72, idAlwaysAdd)
 	s.label(p, "An app on the Apps page's \"Never hide\" list never hides the taskbar, even if it is here.", pageX, y+306, pageW, 40)
 
-	// Shortcuts
+	// Shortcuts: boxes that record the keys pressed (shortcutbox.go).
 	p, y = pageShortcuts, pageY
-	s.label(p, "Pause / Resume:", pageX, y+4, labelW, 20)
-	s.hotkeyEdit = s.edit(p, c.Hotkey, esLowercase, pageX+labelW, y, 160, idHotkey)
-	s.hotkeyNote = s.label(p, "", pageX+labelW, y+28, pageW-labelW, 20)
-	y += 64
-	s.label(p, "Keep taskbar hidden:", pageX, y+4, labelW, 20)
-	s.hideHotkeyEdit = s.edit(p, c.HideHotkey, esLowercase, pageX+labelW, y, 160, idHideHotkey)
-	s.hideHotkeyNote = s.label(p, "", pageX+labelW, y+28, pageW-labelW, 20)
-	y += 72
-	s.label(p, "Type Ctrl, Alt, Shift or Win with a letter, a digit or F1-F24, joined by +, for example ctrl+alt+h. "+
-		"An F key also works on its own. Leave the box empty to turn the shortcut off.", pageX, y, pageW, 60)
+	s.hkFocus = -1
+	for i := range hotkeySlots {
+		s.label(p, shortcutLabels[i]+":", pageX, y+4, labelW, 20)
+		s.hkBox[i] = s.shortcutBox(p, i, pageX+labelW, y, 180, idHotkey+i)
+		s.button(p, "Clear", pageX+labelW+188, y-2, 72, idHotkeyClear+i)
+		s.hkNote[i] = s.label(p, "", pageX+labelW, y+30, pageW-labelW, 20)
+		y += 66
+	}
+	y += 6
+	s.label(p, "Click a box and press the new shortcut. Any key works, with or without Ctrl, Alt, Shift or Win. "+
+		"Esc cancels; Backspace or Clear turns the shortcut off.", pageX, y, pageW, 60)
 
 	// Monitors
 	p, y = pageMonitors, pageY
@@ -660,26 +669,22 @@ func (s *settingsWin) fillMonitors() {
 }
 
 // refresh shows state that changes outside the window: the status, Pause and
-// Keep taskbar hidden (tray menu, hotkeys) and whether the shortcuts registered.
+// Keep taskbar hidden (tray menu, hotkeys) and the shortcut hints.
 func (s *settingsWin) refresh() {
 	s.setTextOnce(s.status, statusText())
 	setCheck(s.pause, paused.Load())
 	setCheck(s.force, forceHide.Load())
 	s.setTextOnce(s.quit, quitText())
-	for i, sl := range hotkeySlots {
-		note, saved := []uintptr{s.hotkeyNote, s.hideHotkeyNote}[i], []string{s.cfg.Hotkey, s.cfg.HideHotkey}[i]
+	for i := range hotkeySlots {
+		note, saved := s.hkNote[i], *s.shortcut(i)
 		text, isErr := "", false
 		switch {
-		case s.hotkeyErr[i] != "":
-			text, isErr = s.hotkeyErr[i], true
-		case strings.TrimSpace(saved) == "":
-			text = "Off"
-		case parseErr(saved) != nil:
+		case s.hkMsg[i] != "":
+			text, isErr = s.hkMsg[i], true
+		case s.hkFocus == i && s.hkRecording:
+			text = "Press the new shortcut..."
+		case parseErr(saved) != nil: // a hand-edited config.json
 			text, isErr = "Not valid: "+parseErr(saved).Error(), true
-		case sl.active.Load() != nil:
-			text = "Active: " + *sl.active.Load()
-		default:
-			text, isErr = "Not active: another app (or the other shortcut) uses it", true
 		}
 		if s.errs[note] != isErr {
 			s.errs[note] = isErr
@@ -760,6 +765,8 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 			s.cfg.PerMonitor = v
 			s.save("per_monitor", v)
 		}
+	case id == idHotkeyClear || id == idHideHotkeyClear:
+		s.setShortcut(id-idHotkeyClear, "")
 	case id == idIgnoreAdd:
 		s.addApp(appsIgnore)
 	case id == idWhiteAdd:
@@ -784,14 +791,13 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 
 // commitAll saves every text box whose text changed.
 func (s *settingsWin) commitAll() {
-	for _, c := range []uintptr{s.enter, s.leave, s.poll, s.hotkeyEdit, s.hideHotkeyEdit} {
+	for _, c := range []uintptr{s.enter, s.leave, s.poll} {
 		s.commitEdit(c)
 	}
 }
 
-// commitEdit saves the text box c if its text is valid and changed. A bad
-// number is put back to the saved value; a bad shortcut stays so it can be
-// fixed, with the problem shown under it.
+// commitEdit saves the number box c if its text is valid and changed. A bad
+// number is put back to the saved value.
 func (s *settingsWin) commitEdit(c uintptr) {
 	num := func(key string, cur *int, min int) {
 		v, err := strconv.Atoi(strings.TrimSpace(getText(c)))
@@ -805,20 +811,6 @@ func (s *settingsWin) commitEdit(c uintptr) {
 			s.save(key, v)
 		}
 	}
-	hk := func(i int, key string, cur *string) {
-		text := strings.TrimSpace(getText(c))
-		if _, err := parseHotkey(text); err != nil {
-			s.hotkeyErr[i] = "Not valid: " + err.Error()
-			s.refresh()
-			return
-		}
-		s.hotkeyErr[i] = ""
-		if text != *cur {
-			*cur = text
-			s.save(key, text)
-		}
-		s.refresh()
-	}
 	switch c {
 	case s.enter:
 		num("enter_delay_ms", &s.cfg.EnterDelayMs, 0)
@@ -826,10 +818,6 @@ func (s *settingsWin) commitEdit(c uintptr) {
 		num("leave_delay_ms", &s.cfg.LeaveDelayMs, 0)
 	case s.poll:
 		num("poll_ms", &s.cfg.PollMs, 50)
-	case s.hotkeyEdit:
-		hk(0, "hotkey", &s.cfg.Hotkey)
-	case s.hideHotkeyEdit:
-		hk(1, "hide_hotkey", &s.cfg.HideHotkey)
 	}
 }
 
