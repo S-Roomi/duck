@@ -10,6 +10,7 @@ Used to be named ATH
 - Maximized windows don't count, even with "Automatically hide the taskbar" on
 - Start, Search and flyouts still bring the taskbar back
 - Pause, or keep the taskbar hidden, from the tray icon or a shortcut
+- A settings window for every option, no need to edit `config.json` by hand
 - Never leaves the taskbar hidden: it only restores what it hid, and fixes it after a crash
 - No install, no dependencies, safe with anti-cheat (no hooks or injection)
 
@@ -35,19 +36,33 @@ This puts the exe in `bin/`. `config.json`, `duck.log` and `hidden.marker` are c
 
 | Command | What it does |
 | --- | --- |
-| `duck.exe` | Start the background watcher |
+| `duck.exe` | Start the background watcher. If it is already running, open its settings window |
 | `duck.exe --quit` | Quit the running instance |
 | `duck.exe --restore` | Quit the running instance and force the taskbar to show |
 | `duck.exe --install-autostart` | Start automatically at login |
 | `duck.exe --remove-autostart` | Remove autostart |
 | `duck.exe --version` | Show the version |
 
+### Settings window
+
+Click the tray icon, choose Settings... from its menu, or run `duck.exe` again to open the settings window. Every change is saved to `config.json` right away (text boxes when you leave them or press Enter) and takes effect at once.
+
+| Page | What's on it |
+| --- | --- |
+| General | Current state, Pause, Keep taskbar hidden, the delays, Start with Windows, tray icon |
+| Apps | The `ignore` and `whitelist` lists |
+| Shortcuts | Both shortcuts, and whether each one is active |
+| Monitors | Every monitor or only the app's monitor (`per_monitor`), and the connected monitors |
+| Advanced | `reassert`, `poll_ms`, open the config or log, Quit |
+| About | Version, and the folder Duck keeps its files in |
+
 ### Tray icon
 
-While it runs, Duck shows an icon in the notification area. Hover over it to see what Duck is doing: `idle` (running, taskbar visible), `taskbar hidden for <app>`, `keeping taskbar hidden` or `paused`. Right-click or left-click it for:
+While it runs, Duck shows an icon in the notification area. Hover over it to see what Duck is doing: `idle` (running, taskbar visible), `taskbar hidden for <app>`, `keeping taskbar hidden` or `paused`. Left-click it to open the settings window. Right-click it for:
 
 | Item | What it does |
 | --- | --- |
+| Settings... | Opens the settings window |
 | Pause / Resume | Stops hiding the taskbar until you resume (Ctrl+Alt+H) |
 | Keep taskbar hidden | Hides the taskbar whatever is in front, fullscreen or not (Ctrl+Alt+T) |
 | Never hide for *app* | Adds the last fullscreen app to `ignore` in `config.json` |
@@ -59,7 +74,7 @@ While it runs, Duck shows an icon in the notification area. Hover over it to see
 
 ## Config
 
-`config.json` is created next to the exe on first run. Changes are picked up automatically.
+`config.json` is created next to the exe on first run. The settings window edits it for you; changes made by hand are picked up automatically too.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
