@@ -56,7 +56,6 @@ Click the tray icon, choose Settings... from its menu, or run `duck.exe` again t
 | Shortcuts | Both shortcuts. Click a box and press the new one: any key, with or without Ctrl, Alt, Shift or Win. Esc cancels, Backspace or Clear turns it off |
 | Monitors | Every monitor or only the app's monitor (`per_monitor`), and the connected monitors |
 | Advanced | `reassert`, `poll_ms`, open the config or log, Quit (same as the tray's Quit) |
-| About | Version, and the folder Duck keeps its files in |
 
 ### Tray icon
 

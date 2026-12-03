@@ -169,7 +169,7 @@ const (
 )
 
 // The pages, in the order of the list on the left.
-var settingsPages = [...]string{"General", "Apps", "Hide for Apps", "Shortcuts", "Monitors", "Advanced", "About"}
+var settingsPages = [...]string{"General", "Apps", "Hide for Apps", "Shortcuts", "Monitors", "Advanced"}
 
 const (
 	pageGeneral = iota
@@ -178,7 +178,6 @@ const (
 	pageShortcuts
 	pageMonitors
 	pageAdvanced
-	pageAbout
 )
 
 type actCtx struct {
@@ -636,13 +635,6 @@ func (s *settingsWin) build() {
 	y += 64 + 14
 	s.group(p, "Quit", pageX, y, pageW, 64)
 	s.quit = s.button(p, quitText(), pageX+16, y+24, 180, idQuit)
-
-	// About
-	p, y = pageAbout, pageY
-	s.label(p, "Duck "+versionString(), pageX, y, pageW, 20)
-	s.label(p, "Hides the taskbar while a fullscreen or borderless app is in front, and brings it back when you leave.",
-		pageX, y+28, pageW, 40)
-	s.label(p, "Settings, log and state are kept next to the exe:\n"+exeDir, pageX, y+80, pageW, 40)
 }
 
 // showPage shows page i and hides the others.
