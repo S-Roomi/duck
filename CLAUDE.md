@@ -11,11 +11,11 @@ Duck is a Windows-only Go background process (no visible window, no console; jus
 | File | Contents |
 | --- | --- |
 | `main.go` | `run()` main loop (debounce, reassert, crash marker), command-line options, logging, single instance |
-| `detect.go` | `detectForeground()`: fullscreen test, shell-UI classification (`shellUIProcs`, `shellUIClasses`), ignore/whitelist |
+| `detect.go` | `detectForeground()`: fullscreen test, shell-UI classification (`shellUIProcs`, `shellUIClasses`), ignore/whitelist, `always_hide` (skips the size test; ignore still wins) |
 | `taskbar.go` | Finds `Shell_TrayWnd` / `Shell_SecondaryTrayWnd`, hides with `SW_HIDE`, shows with `SW_SHOWNA` |
 | `winevent.go` | Out-of-context `SetWinEventHook` (foreground, minimize-end) on a locked OS thread with its own message loop; `waitAny` |
 | `tray.go` | Notification-area icon (left-click opens settings) and right-click menu on its own locked OS thread with a hidden window; icon drawn at runtime (`drawIcon`, `makeIcon`); autostart state read from the registry |
-| `settings.go` | Settings window (`openSettings`): page list on the left, pages built from standard Win32 controls, on its own locked OS thread that exists only while the window is open; saves each change at once via `saveConfigKeys` |
+| `settings.go` | Settings window (`openSettings`): page list on the left, pages built from standard Win32 controls, on its own locked OS thread that exists only while the window is open; saves each change at once via `saveConfigKeys`; `runningApps()` (EnumWindows: visible, unowned, not tool or cloaked) fills the Hide for Apps picker each time it drops down |
 | `hotkey.go` | Shortcuts (`hotkeySlots`: `hotkey` for Pause, `hide_hotkey` for Keep taskbar hidden): `parseHotkey()` and `RegisterHotKey` on its own locked OS thread with a message loop (hwnd 0, so `WM_HOTKEY` goes to that thread); re-registers on config reload |
 | `monitors.go` | `listMonitors()` (EnumDisplayMonitors: handle, `\\.\DISPLAYn` device name, primary flag, rect, optional hardware ID) and `matchMonitor()` for config names (`"primary"`, `"secondary"`, `DISPLAY2`, `MONITOR\GSM5B09`); tests in `monitors_test.go` (`go test ./...` runs natively on Windows) |
 | `win32.go` | DLL/proc declarations, structs, constants, `utf16()`, `monitorOf()` |

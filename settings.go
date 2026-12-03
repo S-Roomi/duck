@@ -39,6 +39,7 @@ var (
 	pGetWindowTextLengthW     = user32.NewProc("GetWindowTextLengthW")
 	pSetTimer                 = user32.NewProc("SetTimer")
 	pGetFocus                 = user32.NewProc("GetFocus")
+	pGetParent                = user32.NewProc("GetParent")
 	pLoadCursorW              = user32.NewProc("LoadCursorW")
 	pAdjustWindowRectEx       = user32.NewProc("AdjustWindowRectEx")
 	pBeginPaint               = user32.NewProc("BeginPaint")
@@ -84,6 +85,9 @@ const (
 	lbsNotify         = 0x0001
 	lbsNoIntegralH    = 0x0100
 	lbsNoSel          = 0x4000
+	cbsDropDown       = 0x0002 // a text box with a list: pick or type
+	cbsAutoHScroll    = 0x0040
+	cbsSort           = 0x0100
 	ssNoPrefix        = 0x0080 // show "&" in app names literally
 
 	wmPaint            = 0x000F
@@ -106,6 +110,9 @@ const (
 	lbSetCurSel        = 0x0186
 	lbGetCurSel        = 0x0188
 	emSetLimitText     = 0x00C5
+	cbAddString        = 0x0143
+	cbResetContent     = 0x014B
+	cbnDropDown        = 7
 	idOK               = 1 // Enter in the window (IsDialogMessage)
 	idCancel           = 2 // Esc
 	colorWindow        = 5
@@ -153,14 +160,19 @@ const (
 	idOpenConfig
 	idOpenLog
 	idQuit
+	idAlwaysList
+	idAlwaysCombo
+	idAlwaysAdd
+	idAlwaysRemove
 )
 
 // The pages, in the order of the list on the left.
-var settingsPages = [...]string{"General", "Apps", "Shortcuts", "Monitors", "Advanced", "About"}
+var settingsPages = [...]string{"General", "Apps", "Hide for Apps", "Shortcuts", "Monitors", "Advanced", "About"}
 
 const (
 	pageGeneral = iota
 	pageApps
+	pageAlways
 	pageShortcuts
 	pageMonitors
 	pageAdvanced
@@ -220,6 +232,7 @@ type settingsWin struct {
 	autostart, tray                         uintptr
 	ignoreList, ignoreEdit                  uintptr
 	whiteList, whiteEdit                    uintptr
+	alwaysList, alwaysCombo                 uintptr
 	hotkeyEdit, hideHotkeyEdit              uintptr
 	hotkeyNote, hideHotkeyNote              uintptr
 	hotkeyErr                               [2]string // parse error of the text typed in each shortcut box
@@ -562,6 +575,19 @@ func (s *settingsWin) build() {
 	s.label(p, "Type a process name such as game.exe (Task Manager shows it under Details) and press Enter or Add.",
 		pageX, y+292, pageW, 40)
 
+	// Hide for Apps
+	p, y = pageAlways, pageY
+	s.label(p, "Hide the taskbar whenever one of these apps is in front, whatever the size of its window:", pageX, y, pageW, 36)
+	s.alwaysList = s.add(p, "LISTBOX", "", lbsNotify|lbsNoIntegralH|wsVScroll|wsTabStop|wsGroup, wsExClientEdge, pageX, y+40, pageW, 150, idAlwaysList)
+	for _, a := range c.AlwaysHide {
+		pSendMessageW.Call(s.alwaysList, lbAddString, 0, uintptr(unsafe.Pointer(utf16(a))))
+	}
+	s.button(p, "Remove", pageX, y+198, 90, idAlwaysRemove)
+	s.label(p, "Pick a running app, or type a process name such as game.exe:", pageX, y+244, pageW, 20)
+	s.alwaysCombo = s.add(p, "COMBOBOX", "", cbsDropDown|cbsAutoHScroll|cbsSort|wsVScroll|wsTabStop|wsGroup, 0, pageX, y+268, pageW-80, 240, idAlwaysCombo)
+	s.button(p, "Add", pageX+pageW-72, y+267, 72, idAlwaysAdd)
+	s.label(p, "An app on the Apps page's \"Never hide\" list never hides the taskbar, even if it is here.", pageX, y+306, pageW, 40)
+
 	// Shortcuts
 	p, y = pageShortcuts, pageY
 	s.label(p, "Pause / Resume:", pageX, y+4, labelW, 20)
@@ -691,11 +717,15 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 	}
 	switch {
 	case id == idOK: // Enter
-		switch f, _, _ := pGetFocus.Call(); f {
-		case s.ignoreEdit:
-			s.addApp(false)
-		case s.whiteEdit:
-			s.addApp(true)
+		f, _, _ := pGetFocus.Call()
+		parent, _, _ := pGetParent.Call(f) // the edit inside the combo box has the focus
+		switch {
+		case f == s.ignoreEdit:
+			s.addApp(appsIgnore)
+		case f == s.whiteEdit:
+			s.addApp(appsWhite)
+		case parent == s.alwaysCombo:
+			s.addApp(appsAlways)
 		default:
 			s.commitAll()
 		}
@@ -705,6 +735,8 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 		if i, _, _ := pSendMessageW.Call(s.nav, lbGetCurSel, 0, 0); int(i) >= 0 && int(i) < len(settingsPages) {
 			s.showPage(int(i))
 		}
+	case id == idAlwaysCombo && code == cbnDropDown:
+		s.fillRunningApps()
 	case code == enKillFocus:
 		s.commitEdit(ctl)
 	case code != bnClicked:
@@ -729,13 +761,17 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 			s.save("per_monitor", v)
 		}
 	case id == idIgnoreAdd:
-		s.addApp(false)
+		s.addApp(appsIgnore)
 	case id == idWhiteAdd:
-		s.addApp(true)
+		s.addApp(appsWhite)
+	case id == idAlwaysAdd:
+		s.addApp(appsAlways)
 	case id == idIgnoreRemove:
-		s.removeApp(false)
+		s.removeApp(appsIgnore)
 	case id == idWhiteRemove:
-		s.removeApp(true)
+		s.removeApp(appsWhite)
+	case id == idAlwaysRemove:
+		s.removeApp(appsAlways)
 	case id == idOpenConfig:
 		openFile(s.path)
 	case id == idOpenLog:
@@ -807,15 +843,38 @@ func appName(text string) string {
 	return name
 }
 
-func (s *settingsWin) appList(white bool) (lb, ed uintptr, list *[]string, key string) {
-	if white {
+// appKind picks one of the app lists in the window.
+type appKind int
+
+const (
+	appsIgnore appKind = iota
+	appsWhite
+	appsAlways
+)
+
+// appList returns the list box, the text box (or combo box) to add from, the
+// saved list and the config key of one app list.
+func (s *settingsWin) appList(k appKind) (lb, ed uintptr, list *[]string, key string) {
+	switch k {
+	case appsWhite:
 		return s.whiteList, s.whiteEdit, &s.cfg.Whitelist, "whitelist"
+	case appsAlways:
+		return s.alwaysList, s.alwaysCombo, &s.cfg.AlwaysHide, "always_hide"
 	}
 	return s.ignoreList, s.ignoreEdit, &s.cfg.Ignore, "ignore"
 }
 
-func (s *settingsWin) addApp(white bool) {
-	lb, ed, list, key := s.appList(white)
+// fillRunningApps puts the apps that have a window open into the Hide for Apps
+// combo box. It runs each time the list drops down, so it is never stale.
+func (s *settingsWin) fillRunningApps() {
+	pSendMessageW.Call(s.alwaysCombo, cbResetContent, 0, 0)
+	for _, a := range runningApps() {
+		pSendMessageW.Call(s.alwaysCombo, cbAddString, 0, uintptr(unsafe.Pointer(utf16(a))))
+	}
+}
+
+func (s *settingsWin) addApp(k appKind) {
+	lb, ed, list, key := s.appList(k)
 	name := appName(getText(ed))
 	if name == "" {
 		return
@@ -830,8 +889,8 @@ func (s *settingsWin) addApp(white bool) {
 	s.save(key, *list)
 }
 
-func (s *settingsWin) removeApp(white bool) {
-	lb, _, list, key := s.appList(white)
+func (s *settingsWin) removeApp(k appKind) {
+	lb, _, list, key := s.appList(k)
 	i, _, _ := pSendMessageW.Call(lb, lbGetCurSel, 0, 0)
 	if int(i) < 0 || int(i) >= len(*list) {
 		return
@@ -890,4 +949,82 @@ func getText(c uintptr) string {
 	buf := make([]uint16, n+1)
 	pGetWindowTextW.Call(c, uintptr(unsafe.Pointer(&buf[0])), n+1)
 	return syscall.UTF16ToString(buf)
+}
+
+// ---------------------------------------------------------------- running apps
+
+var (
+	pEnumWindows           = user32.NewProc("EnumWindows")
+	pGetWindow             = user32.NewProc("GetWindow")
+	pGetWindowLongPtrW     = user32.NewProc("GetWindowLongPtrW")
+	pGetCurrentProcessId   = kernel32.NewProc("GetCurrentProcessId")
+	pDwmGetWindowAttribute = syscall.NewLazyDLL("dwmapi.dll").NewProc("DwmGetWindowAttribute")
+)
+
+const (
+	gwOwner        = 4
+	gwlExStyle     = -20
+	wsExToolWindow = 0x00000080
+	dwmwaCloaked   = 14
+)
+
+// gwlExStyleArg is gwlExStyle as a variable: a negative constant cannot be
+// converted to uintptr, a variable can (it wraps, as Win32 expects).
+var gwlExStyleArg = gwlExStyle
+
+// The EnumWindows callback is created once (callback slots are never freed)
+// and appends to appWindows, which runningApps guards with appWindowsMu.
+var (
+	appWindowsMu sync.Mutex
+	appWindows   []uintptr
+)
+
+var enumAppWindowsCb = syscall.NewCallback(func(h, lparam uintptr) uintptr {
+	appWindows = append(appWindows, h)
+	return 1 // keep enumerating
+})
+
+// runningApps returns the process names of apps with a window you could
+// switch to (visible, not owned, not a tool window, not cloaked), sorted and
+// without duplicates. Duck itself, Explorer and shell UI are left out.
+func runningApps() []string {
+	appWindowsMu.Lock()
+	appWindows = nil
+	pEnumWindows.Call(enumAppWindowsCb, 0)
+	hs := appWindows
+	appWindows = nil
+	appWindowsMu.Unlock()
+
+	self, _, _ := pGetCurrentProcessId.Call()
+	seen := map[string]bool{}
+	var names []string
+	for _, h := range hs {
+		if v, _, _ := pIsWindowVisible.Call(h); v == 0 {
+			continue
+		}
+		if owner, _, _ := pGetWindow.Call(h, gwOwner); owner != 0 {
+			continue
+		}
+		ex, _, _ := pGetWindowLongPtrW.Call(h, uintptr(gwlExStyleArg))
+		if ex&wsExToolWindow != 0 {
+			continue
+		}
+		var cloaked uint32
+		if r, _, _ := pDwmGetWindowAttribute.Call(h, dwmwaCloaked, uintptr(unsafe.Pointer(&cloaked)), 4); r == 0 && cloaked != 0 {
+			continue // e.g. suspended Store apps
+		}
+		var pid uint32
+		pGetWindowThreadProcessID.Call(h, uintptr(unsafe.Pointer(&pid)))
+		if uintptr(pid) == self {
+			continue
+		}
+		name := processName(h)
+		if name == "" || name == "explorer.exe" || shellUIProcs[name] || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
 }

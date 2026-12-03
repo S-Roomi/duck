@@ -17,6 +17,7 @@ type Config struct {
 	Reassert     bool     `json:"reassert"`       // hide the taskbar again if Explorer brings it back
 	Ignore       []string `json:"ignore"`         // process names that never trigger hiding
 	Whitelist    []string `json:"whitelist"`      // if non-empty, ONLY these processes trigger hiding
+	AlwaysHide   []string `json:"always_hide"`    // these processes hide the taskbar while in front, whatever their window size
 	TrayIcon     bool     `json:"tray_icon"`      // show a notification-area icon; applied on config reload too
 	Hotkey       string   `json:"hotkey"`         // shortcut that toggles Pause, e.g. "ctrl+alt+h"; "" turns it off
 	HideHotkey   string   `json:"hide_hotkey"`    // shortcut that toggles Keep taskbar hidden; "" turns it off
@@ -31,6 +32,7 @@ func defaultConfig() Config {
 		Reassert:     true,
 		Ignore:       []string{"explorer.exe", "vlc.exe"},
 		Whitelist:    []string{},
+		AlwaysHide:   []string{},
 		TrayIcon:     true,
 		Hotkey:       "ctrl+alt+h",
 		HideHotkey:   "ctrl+alt+t",
@@ -56,6 +58,9 @@ func loadConfig(path string) (Config, error) {
 	}
 	for i := range cfg.Whitelist {
 		cfg.Whitelist[i] = strings.ToLower(cfg.Whitelist[i])
+	}
+	for i := range cfg.AlwaysHide {
+		cfg.AlwaysHide[i] = strings.ToLower(cfg.AlwaysHide[i])
 	}
 	return cfg, nil
 }

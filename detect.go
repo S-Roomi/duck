@@ -88,7 +88,7 @@ type foreground struct {
 	proc    string
 	class   string
 	rect    rect
-	on      bool    // covers its monitor and passes ignore/whitelist: hide the taskbar
+	on      bool    // covers its monitor and passes ignore/whitelist, or is in always_hide: hide the taskbar
 	mon     uintptr // monitor it covers, when on
 	shellUI bool    // Start, Search, a flyout or a task switcher: show the taskbar now
 	note    string  // why a monitor-covering window does not count, for logging
@@ -157,6 +157,16 @@ func detectForeground(cfg *Config) foreground {
 
 	mon := monitorOf(h)
 	if mon == 0 {
+		return f
+	}
+	// always_hide apps hide the taskbar whatever their window size, and over
+	// the whitelist. Ignore still wins.
+	if contains(cfg.AlwaysHide, f.proc) {
+		if contains(cfg.Ignore, f.proc) {
+			f.note = "ignored"
+			return f
+		}
+		f.on, f.mon, f.note = true, mon, "always hide"
 		return f
 	}
 	mi := monitorInfo{CbSize: uint32(unsafe.Sizeof(monitorInfo{}))}

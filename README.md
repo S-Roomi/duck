@@ -7,6 +7,7 @@ Used to be named ATH
 
 - Hides the taskbar while a fullscreen or borderless app is in front, and brings it back when you leave
 - Every monitor, or only the fullscreen app's monitor (`per_monitor`)
+- Apps you pick can hide the taskbar whenever they are in front, even in a normal window (`always_hide`)
 - Maximized windows don't count, even with "Automatically hide the taskbar" on
 - Start, Search and flyouts still bring the taskbar back
 - Pause, or keep the taskbar hidden, from the tray icon or a shortcut
@@ -51,6 +52,7 @@ Click the tray icon, choose Settings... from its menu, or run `duck.exe` again t
 | --- | --- |
 | General | Current state, Pause, Keep taskbar hidden, the delays, Start with Windows, tray icon |
 | Apps | The `ignore` and `whitelist` lists |
+| Hide for Apps | The `always_hide` list: pick from the apps that are running, or type a name |
 | Shortcuts | Both shortcuts, and whether each one is active |
 | Monitors | Every monitor or only the app's monitor (`per_monitor`), and the connected monitors |
 | Advanced | `reassert`, `poll_ms`, open the config or log, Quit (same as the tray's Quit) |
@@ -81,6 +83,7 @@ While it runs, Duck shows an icon in the notification area. Hover over it to see
 | `reassert` | `true` | Hide the taskbar again if Explorer shows it while a fullscreen app is in front |
 | `ignore` | `explorer.exe`, `vlc.exe` | Apps that never trigger hiding |
 | `whitelist` | empty | If set, only these apps trigger hiding |
+| `always_hide` | empty | Apps that hide the taskbar whenever they are in front, whatever their window size. Works even if they are not in `whitelist`; `ignore` still wins |
 | `poll_ms` | 300 | How often to check the foreground window |
 | `enter_delay_ms` | 500 | Wait before hiding |
 | `leave_delay_ms` | 400 | Wait before showing |
