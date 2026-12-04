@@ -61,27 +61,29 @@ const (
 // rgb is a colour as 0xRRGGBB.
 type rgb uint32
 
-// The palette: Windows 11 light theme, with its default blue accent.
-const (
-	colBg           rgb = 0xF3F3F3 // window
-	colCard         rgb = 0xFBFBFB // setting cards, status card
-	colCardBorder   rgb = 0xE5E5E5
-	colNavSel       rgb = 0xEAEAEA // selected page in the list
-	colText         rgb = 0x1B1B1B
-	colText2        rgb = 0x5D5D5D // descriptions (6:1 on the cards)
-	colAccent       rgb = 0x005FB8
-	colAccentDown   rgb = 0x004A91
-	colField        rgb = 0xFFFFFF // text boxes and lists
-	colFieldLine    rgb = 0x868686 // bottom edge of a text box
-	colButton       rgb = 0xFDFDFD
-	colButtonDown   rgb = 0xF3F3F3
-	colButtonBorder rgb = 0xD1D1D1
-	colSwitchOff    rgb = 0x5D5D5D // border and knob of a switch that is off
-	colError        rgb = 0xC42B1C
-	colGood         rgb = 0x0F7B0F
-	colWarn         rgb = 0x9D5D00
-	colIdle         rgb = 0x8A8A8A
-	colRecording    rgb = 0xE5F1FB // shortcut box while it records
+// The palette in use, set by applyPalette (theme.go) from lightPalette or
+// darkPalette. Windows 11 colours, with its default blue accent.
+var (
+	colBg           rgb // window
+	colCard         rgb // setting cards, status card
+	colCardBorder   rgb
+	colNavSel       rgb // selected page in the list
+	colText         rgb
+	colText2        rgb // descriptions
+	colAccent       rgb
+	colAccentDown   rgb
+	colOnAccent     rgb // text and switch knob on the accent colour
+	colField        rgb // text boxes and lists
+	colFieldLine    rgb // bottom edge of a text box
+	colButton       rgb
+	colButtonDown   rgb
+	colButtonBorder rgb
+	colSwitchOff    rgb // border and knob of a switch that is off
+	colError        rgb
+	colGood         rgb
+	colWarn         rgb
+	colIdle         rgb
+	colRecording    rgb // shortcut box while it records
 )
 
 // ref is the colour as a GDI COLORREF (0x00BBGGRR).
@@ -291,7 +293,7 @@ const (
 type odCtl struct {
 	kind int
 	on   bool // switch on, or segment chosen
-	bg   rgb  // what is behind it (card or window)
+	bg   *rgb // what is behind it (colCard or colBg, so a theme change applies)
 }
 
 // Nav icons, Segoe Fluent Icons / Segoe MDL2 Assets code points, in
@@ -365,7 +367,7 @@ func (s *settingsWin) drawItem(di *drawItemStruct) {
 		return
 	}
 	pressed := di.ItemState&odsSelected != 0
-	fillRect(di.Hdc, r, od.bg)
+	fillRect(di.Hdc, r, *od.bg)
 	text := getText(di.HwndItem)
 	m := f(3) // margin kept for the focus ring
 	cv := newCanvas(di.Hdc)
@@ -379,7 +381,7 @@ func (s *settingsWin) drawItem(di *drawItemStruct) {
 		px, py := x+w-m-pw, y+(h-ph)/2
 		if od.on {
 			cv.fillRound(px, py, pw, ph, ph/2, colAccent)
-			cv.fillEllipse(px+pw-f(4)-f(12), py+f(4), f(12), f(12), colField)
+			cv.fillEllipse(px+pw-f(4)-f(12), py+f(4), f(12), f(12), colOnAccent)
 		} else {
 			cv.card(px, py, pw, ph, ph/2, colField, colSwitchOff)
 			cv.fillEllipse(px+f(4), py+f(4), f(12), f(12), colSwitchOff)
@@ -400,7 +402,7 @@ func (s *settingsWin) drawItem(di *drawItemStruct) {
 			fill = colButtonDown
 		}
 		if od.kind == odAccent || (od.kind == odSegment && od.on) {
-			fill, border, textCol = colAccent, colAccent, colField
+			fill, border, textCol = colAccent, colAccent, colOnAccent
 			if pressed {
 				fill, border = colAccentDown, colAccentDown
 			}

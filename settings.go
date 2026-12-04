@@ -166,6 +166,9 @@ const (
 	idAlwaysAdd
 	idAlwaysRemove
 	idSidePause
+	idThemeSystem // idThemeSystem+i is themes[i]
+	idThemeLight
+	idThemeDark
 )
 
 // The pages, in the order of the list on the left.
@@ -249,6 +252,11 @@ type settingsWin struct {
 	hkRecording                             bool                      // that box is taking key presses (Esc and Enter included)
 	perAll, perOne, monList, reassert, poll uintptr
 	quit                                    uintptr
+	themeBtn                                [len(themes)]uintptr // System, Light, Dark
+
+	dark, themed bool      // colours in use; themed once applyTheme has run
+	built        bool      // controls exist
+	themedCtls   []uintptr // lists and the combo box: dark scroll bars (theme.go)
 }
 
 // openSettings shows the settings window, or brings it to the front if it is
@@ -383,13 +391,11 @@ func runSettingsWindow() {
 		return
 	}
 	s.hwnd = hwnd
-	// Windows 11: a title bar in the window's own grey, so it reads as one
-	// surface. Older Windows ignores it.
-	capColor := uint32(colBg.ref())
-	pDwmSetWindowAttribute.Call(hwnd, dwmwaCaptionColor, uintptr(unsafe.Pointer(&capColor)), 4)
 	pSendMessageW.Call(hwnd, wmSetIcon, iconBig, settingsRes.iconBig)
 	pSendMessageW.Call(hwnd, wmSetIcon, iconSmall, settingsRes.iconSm)
 	s.build()
+	s.built = true
+	s.applyTheme() // colours, title bar, control themes
 	s.showPage(pageGeneral)
 	s.refresh()
 	pSetTimer.Call(hwnd, settingsTimerID, 500, 0)
@@ -431,6 +437,9 @@ var settingsWndProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr
 		return 0
 	case wmTimer:
 		s.refresh()
+		return 0
+	case wmSettingChange:
+		s.applyTheme() // the Windows app mode may have changed; no-op if not
 		return 0
 	case wmDisplayChange:
 		s.fillMonitors()
@@ -512,7 +521,7 @@ func (s *settingsWin) pxRect(x, y, w, h int) rect {
 type card struct {
 	page, x, y, w, h int
 	title, desc      string
-	descCol          rgb
+	descCol          rgb // 0: colText2
 	ctlW             int // width taken by the controls on the right; the text gets the rest
 }
 
@@ -550,7 +559,7 @@ func (s *settingsWin) add(page int, class, text string, style, exStyle uint32, x
 
 // addCard adds a full-width card at y on page.
 func (s *settingsWin) addCard(page, y, h int, title, desc string) *card {
-	c := &card{page: page, x: pageX, y: y, w: pageW, h: h, title: title, desc: desc, descCol: colText2, ctlW: 110}
+	c := &card{page: page, x: pageX, y: y, w: pageW, h: h, title: title, desc: desc, ctlW: 110}
 	s.cards = append(s.cards, c)
 	return c
 }
@@ -566,7 +575,7 @@ func (s *settingsWin) addNote(page, x, y, w, h int, text string) {
 
 // odBtn creates an owner-drawn button; x, y, w, h include a 3-pixel margin
 // on each side for the focus ring.
-func (s *settingsWin) odBtn(page int, kind int, text string, x, y, w, h, id int, bg rgb) uintptr {
+func (s *settingsWin) odBtn(page int, kind int, text string, x, y, w, h, id int, bg *rgb) uintptr {
 	c := s.add(page, "BUTTON", text, bsOwnerDraw|wsTabStop|wsGroup, 0, x, y, w, h, id)
 	s.od[c] = &odCtl{kind: kind, bg: bg}
 	return c
@@ -574,12 +583,12 @@ func (s *settingsWin) odBtn(page int, kind int, text string, x, y, w, h, id int,
 
 func (s *settingsWin) toggle(c *card, id int, on bool) uintptr {
 	c.ctlW = toggleW
-	h := s.odBtn(c.page, odToggle, c.title, c.rightX(toggleW), c.midY(ctlH), toggleW, ctlH, id, colCard)
+	h := s.odBtn(c.page, odToggle, c.title, c.rightX(toggleW), c.midY(ctlH), toggleW, ctlH, id, &colCard)
 	s.od[h].on = on
 	return h
 }
 
-func (s *settingsWin) button(page int, kind int, text string, x, y, w, id int, bg rgb) uintptr {
+func (s *settingsWin) button(page int, kind int, text string, x, y, w, id int, bg *rgb) uintptr {
 	return s.odBtn(page, kind, text, x, y, w, ctlH, id, bg)
 }
 
@@ -595,6 +604,7 @@ func (s *settingsWin) edit(page int, text string, style uint32, x, y, w, id int)
 func (s *settingsWin) list(page, x, y, w, h, id int, style uint32) uintptr {
 	c := s.add(page, "LISTBOX", "", style|lbsNoIntegralH|wsVScroll|wsTabStop|wsGroup, 0, x+6, y+5, w-12, h-10, id)
 	s.frames = append(s.frames, frame{c, page, x, y, w, h, true})
+	s.themedCtls = append(s.themedCtls, c)
 	return c
 }
 
@@ -608,7 +618,7 @@ func (s *settingsWin) build() {
 	for _, p := range settingsPages {
 		pSendMessageW.Call(s.nav, lbAddString, 0, uintptr(unsafe.Pointer(utf16(p))))
 	}
-	s.sidePause = s.button(-1, odButton, "Pause Duck", 9, clientH-56, sideW-18, idSidePause, colBg)
+	s.sidePause = s.button(-1, odButton, "Pause Duck", 9, clientH-56, sideW-18, idSidePause, &colBg)
 
 	// General
 	p, y := pageGeneral, pageY
@@ -637,13 +647,13 @@ func (s *settingsWin) build() {
 	listCard := func(p, y, listH int, title, desc string, items []string, listID, removeID, addID int) (lb uintptr, k *card, rowY int) {
 		h := 58 + listH + 10 + fieldH + pad
 		k = s.addCard(p, y, h, title, desc)
-		s.button(p, odButton, "Remove", k.rightX(96), y+10, 96, removeID, colCard)
+		s.button(p, odButton, "Remove", k.rightX(96), y+10, 96, removeID, &colCard)
 		lb = s.list(p, k.x+pad, y+58, k.w-2*pad, listH, listID, lbsNotify)
 		for _, a := range items {
 			pSendMessageW.Call(lb, lbAddString, 0, uintptr(unsafe.Pointer(utf16(a))))
 		}
 		rowY = y + 58 + listH + 10
-		s.button(p, odAccent, "Add", k.rightX(86), rowY-3, 86, addID, colCard)
+		s.button(p, odAccent, "Add", k.rightX(86), rowY-3, 86, addID, &colCard)
 		return lb, k, rowY
 	}
 	p = pageApps
@@ -665,6 +675,7 @@ func (s *settingsWin) build() {
 	s.alwaysList = lb
 	s.alwaysCombo = s.add(p, "COMBOBOX", "", cbsDropDown|cbsAutoHScroll|cbsSort|wsVScroll|wsTabStop|wsGroup, 0,
 		k.x+pad, rowY+2, k.w-2*pad-92, 240, idAlwaysCombo)
+	s.themedCtls = append(s.themedCtls, s.alwaysCombo)
 	s.addNote(p, pageX+4, pageY+k.h+12, pageW-8, 40, "Pick a running app from the list, or type a process name such as game.exe. "+
 		"Apps on the Apps page's \"Never hide\" list never hide the taskbar, even if they are here.")
 
@@ -676,7 +687,7 @@ func (s *settingsWin) build() {
 		k := s.addCard(p, next(cardH), cardH, shortcutLabels[i], "")
 		s.hkCard[i] = k
 		k.ctlW = 180 + 8 + 86
-		s.button(p, odButton, "Clear", k.rightX(86), k.midY(ctlH), 86, idHotkeyClear+i, colCard)
+		s.button(p, odButton, "Clear", k.rightX(86), k.midY(ctlH), 86, idHotkeyClear+i, &colCard)
 		s.hkBox[i] = s.shortcutBox(p, i, k.rightX(86)-8-180, k.midY(fieldH), 180, idHotkey+i)
 	}
 	s.addNote(p, pageX+4, y+6, pageW-8, 40, "Click a box and press the new shortcut. Any key works, with or without "+
@@ -687,8 +698,8 @@ func (s *settingsWin) build() {
 	k = s.addCard(p, next(cardH), cardH, "Which taskbars to hide", "When an app goes fullscreen")
 	segX := k.rightX(150 + 130 + 4)
 	k.ctlW = 150 + 130 + 4
-	s.perAll = s.button(p, odSegment, "Every monitor", segX, k.midY(ctlH), 130, idPerAll, colCard)
-	s.perOne = s.button(p, odSegment, "The app's monitor only", segX+134, k.midY(ctlH), 150, idPerOne, colCard)
+	s.perAll = s.button(p, odSegment, "Every monitor", segX, k.midY(ctlH), 130, idPerAll, &colCard)
+	s.perOne = s.button(p, odSegment, "The app's monitor only", segX+134, k.midY(ctlH), 150, idPerOne, &colCard)
 	s.od[s.perAll].on, s.od[s.perOne].on = !c.PerMonitor, c.PerMonitor
 	k = s.addCard(p, next(58+120+pad), 58+120+pad, "Connected monitors", "As Windows names them")
 	s.monList = s.list(p, k.x+pad, k.y+58, k.w-2*pad, 120, 0, lbsNoSel)
@@ -698,15 +709,21 @@ func (s *settingsWin) build() {
 	p, y = pageAdvanced, pageY
 	k = s.addCard(p, next(cardH), cardH, "Hide the taskbar again if Explorer brings it back", "For example after Explorer restarts")
 	s.reassert = s.toggle(k, idReassert, c.Reassert)
+	k = s.addCard(p, next(cardH), cardH, "Theme", "Colours of this window")
+	k.ctlW = 3*86 + 2*4
+	for i, label := range [...]string{"System", "Light", "Dark"} {
+		s.themeBtn[i] = s.button(p, odSegment, label, k.rightX(k.ctlW)+i*90, k.midY(ctlH), 86, idThemeSystem+i, &colCard)
+		s.od[s.themeBtn[i]].on = themes[i] == normTheme(c.Theme)
+	}
 	k = s.addCard(p, next(cardH), cardH, "Check the front window every", "Lower reacts sooner; at least 50")
 	s.poll = msBox(k, c.PollMs, idPoll)
 	k = s.addCard(p, next(cardH), cardH, "Settings and log", "config.json and duck.log, next to duck.exe")
 	k.ctlW = 110 + 6 + 120
-	s.button(p, odButton, "Open log", k.rightX(110), k.midY(ctlH), 110, idOpenLog, colCard)
-	s.button(p, odButton, "Open config", k.rightX(110)-6-120, k.midY(ctlH), 120, idOpenConfig, colCard)
+	s.button(p, odButton, "Open log", k.rightX(110), k.midY(ctlH), 110, idOpenLog, &colCard)
+	s.button(p, odButton, "Open config", k.rightX(110)-6-120, k.midY(ctlH), 120, idOpenConfig, &colCard)
 	k = s.addCard(p, next(cardH), cardH, "Quit Duck", "Any taskbar Duck hid comes back")
 	k.ctlW = 200
-	s.quit = s.button(p, odButton, quitText(), k.rightX(200), k.midY(ctlH), 200, idQuit, colCard)
+	s.quit = s.button(p, odButton, quitText(), k.rightX(200), k.midY(ctlH), 200, idQuit, &colCard)
 }
 
 // showPage shows page i and hides the others.
@@ -809,7 +826,11 @@ func (s *settingsWin) paint(hdc uintptr) {
 		}
 		drawText(hdc, k.title, settingsRes.font, colText, s.pxRect(k.x+pad, top, textW, 20), dtSingleLine|dtEndEllipsis)
 		if k.desc != "" {
-			drawText(hdc, k.desc, settingsRes.small, k.descCol, s.pxRect(k.x+pad, top+21, textW, 18), dtSingleLine|dtEndEllipsis)
+			col := k.descCol
+			if col == 0 {
+				col = colText2
+			}
+			drawText(hdc, k.desc, settingsRes.small, col, s.pxRect(k.x+pad, top+21, textW, 18), dtSingleLine|dtEndEllipsis)
 		}
 	}
 	for _, n := range s.notes {
@@ -977,6 +998,16 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 		if v != s.cfg.PerMonitor {
 			s.cfg.PerMonitor = v
 			s.save("per_monitor", v)
+		}
+	case id >= idThemeSystem && id <= idThemeDark:
+		t := themes[id-idThemeSystem]
+		for i, b := range s.themeBtn {
+			s.setOn(b, i == id-idThemeSystem)
+		}
+		if t != normTheme(s.cfg.Theme) {
+			s.cfg.Theme = t
+			s.save("theme", t)
+			s.applyTheme()
 		}
 	case id == idHotkeyClear || id == idHideHotkeyClear:
 		s.setShortcut(id-idHotkeyClear, "")

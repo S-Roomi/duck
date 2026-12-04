@@ -55,7 +55,7 @@ Click the tray icon, choose Settings... from its menu, or run `duck.exe` again t
 | Hide for Apps | The `always_hide` list: pick from the apps that are running, or type a name |
 | Shortcuts | Both shortcuts. Click a box and press the new one: any key, with or without Ctrl, Alt, Shift or Win. Esc cancels, Backspace or Clear turns it off |
 | Monitors | Every monitor or only the app's monitor (`per_monitor`), and the connected monitors |
-| Advanced | `reassert`, `poll_ms`, open the config or log, Quit (same as the tray's Quit) |
+| Advanced | `reassert`, the window's theme (`theme`), `poll_ms`, open the config or log, Quit (same as the tray's Quit) |
 
 ### Tray icon
 
@@ -89,3 +89,4 @@ While it runs, Duck shows an icon in the notification area. Hover over it to see
 | `tray_icon` | `true` | Show the icon in tray |
 | `hotkey` | `"ctrl+alt+h"` | Shortcut that toggles Pause / Resume. Easiest to set in the settings window; by hand, modifiers `ctrl`, `alt`, `shift`, `win` plus a key such as `h`, `5`, `f9`, `space`, `num5` or `semicolon`, joined by `+`. If another app already uses the combination, it is not registered and the log says so |
 | `hide_hotkey` | `"ctrl+alt+t"` | Shortcut that toggles Keep taskbar hidden |
+| `theme` | `"system"` | Settings window colours: `"system"` follows the Windows app mode (light or dark), or `"light"` / `"dark"` |
