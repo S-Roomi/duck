@@ -14,7 +14,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"unicode"
 	"unsafe"
 )
 
@@ -166,6 +165,7 @@ const (
 	idAlwaysCombo
 	idAlwaysAdd
 	idAlwaysRemove
+	idSidePause
 )
 
 // The pages, in the order of the list on the left.
@@ -208,10 +208,12 @@ var (
 
 	settingsOnce sync.Once
 	settingsRes  struct {
-		actCtx           uintptr // 0 if visual styles are unavailable
-		dpi              int
-		font, bold, head uintptr
-		iconBig, iconSm  uintptr
+		actCtx          uintptr // 0 if visual styles are unavailable
+		dpi             int
+		font, small     uintptr // body text, descriptions
+		strong, head    uintptr // status title, page title
+		icon            uintptr // page list icons
+		iconBig, iconSm uintptr
 	}
 )
 
@@ -226,15 +228,22 @@ type settingsWin struct {
 	pages   [len(settingsPages)][]uintptr // controls shown only on each page
 	closing bool                          // WM_CLOSE seen: ignore focus-loss saves
 	texts   map[uintptr]string            // last text set by refresh, to avoid flicker
-	errs    map[uintptr]bool              // labels drawn in red
+	od      map[uintptr]*odCtl            // owner-drawn buttons, switches and segments
+	cards   []*card
+	notes   []note
+	frames  []frame
 
-	status, title, nav                      uintptr
+	statusTitle, statusSub string // status card text, from statusParts
+	statusDot              rgb
+
+	nav, sidePause                          uintptr
 	pause, force, enter, leave              uintptr
 	autostart, tray                         uintptr
 	ignoreList, ignoreEdit                  uintptr
 	whiteList, whiteEdit                    uintptr
 	alwaysList, alwaysCombo                 uintptr
-	hkBox, hkNote                           [len(hotkeySlots)]uintptr // shortcut boxes (shortcutbox.go) and the line under each
+	hkBox                                   [len(hotkeySlots)]uintptr // shortcut boxes (shortcutbox.go)
+	hkCard                                  [len(hotkeySlots)]*card   // their cards; the description shows hints
 	hkMsg                                   [len(hotkeySlots)]string  // problem with the last keys pressed in each box
 	hkFocus                                 int                       // shortcut box with the focus, -1 if none
 	hkRecording                             bool                      // that box is taking key presses (Esc and Enter included)
@@ -305,13 +314,12 @@ func initSettingsResources() {
 		}
 		pReleaseDC.Call(0, dc)
 	}
-	font := func(pt, weight int) uintptr {
-		f, _, _ := pCreateFontW.Call(uintptr(-int32(pt*r.dpi/72)), 0, 0, 0, uintptr(weight),
-			0, 0, 0, 1 /* DEFAULT_CHARSET */, 0, 0, 5 /* CLEARTYPE_QUALITY */, 0,
-			uintptr(unsafe.Pointer(utf16("Segoe UI"))))
-		return f
-	}
-	r.font, r.bold, r.head = font(9, 400), font(9, 600), font(15, 600)
+	text := pickFace("Segoe UI Variable Text", "Segoe UI")
+	display := pickFace("Segoe UI Variable Display", "Segoe UI")
+	r.font, r.small, r.strong = makeFont(text, 14, 400), makeFont(text, 12, 400), makeFont(text, 14, 600)
+	r.head = makeFont(display, 28, 600)
+	r.icon = makeFont(pickFace("Segoe Fluent Icons", "Segoe MDL2 Assets"), 16, 400)
+	startGdiplus()
 	r.iconBig = makeIcon(smCxIcon, smCyIcon, 32)
 	r.iconSm = makeTrayIcon()
 
@@ -323,7 +331,7 @@ func initSettingsResources() {
 		HIcon:         r.iconBig,
 		HIconSm:       r.iconSm,
 		HCursor:       cursor,
-		HbrBackground: colorWindow + 1,
+		HbrBackground: 0, // painted in WM_PAINT
 		LpszClassName: utf16(settingsClassName),
 	}
 	wc.CbSize = uint32(unsafe.Sizeof(wc))
@@ -352,11 +360,10 @@ func runSettingsWindow() {
 	if err != nil && !os.IsNotExist(err) {
 		log.Printf("settings: config problem, showing defaults: %v", err)
 	}
-	s := &settingsWin{path: path, cfg: cfg, texts: map[uintptr]string{}, errs: map[uintptr]bool{}}
+	s := &settingsWin{path: path, cfg: cfg, texts: map[uintptr]string{}, od: map[uintptr]*odCtl{}}
 	sw = s
 
-	const clientW, clientH = 720, 470
-	style := uintptr(wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox)
+	style := uintptr(wsOverlapped | wsCaption | wsSysMenu | wsMinimizeBox | wsClipChildren)
 	wr := rect{Right: int32(s.px(clientW)), Bottom: int32(s.px(clientH))}
 	pAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&wr)), style, 0, wsExControlParent)
 	w, h := wr.Right-wr.Left, wr.Bottom-wr.Top
@@ -376,6 +383,10 @@ func runSettingsWindow() {
 		return
 	}
 	s.hwnd = hwnd
+	// Windows 11: a title bar in the window's own grey, so it reads as one
+	// surface. Older Windows ignores it.
+	capColor := uint32(colBg.ref())
+	pDwmSetWindowAttribute.Call(hwnd, dwmwaCaptionColor, uintptr(unsafe.Pointer(&capColor)), 4)
 	pSendMessageW.Call(hwnd, wmSetIcon, iconBig, settingsRes.iconBig)
 	pSendMessageW.Call(hwnd, wmSetIcon, iconSmall, settingsRes.iconSm)
 	s.build()
@@ -425,30 +436,37 @@ var settingsWndProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr
 		s.fillMonitors()
 		return 0
 	case wmPaint:
-		// The page list side is grey, like the mockup's sidebar.
 		var ps paintStruct
 		dc, _, _ := pBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-		side := rect{Right: int32(s.px(sideW)), Bottom: int32(s.px(2000))}
-		brush, _, _ := pGetSysColorBrush.Call(colorBtnFace)
-		pFillRect.Call(dc, uintptr(unsafe.Pointer(&side)), brush)
+		s.paintBuffered(dc)
 		pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0
+	case wmEraseBkgnd:
+		return 1 // all painted in WM_PAINT
+	case wmPrintClient:
+		// Themed controls (the combo box) ask for what is behind them.
+		s.paint(wParam)
+		return 0
+	case wmMeasureItem:
+		mi := *(**measureItemStruct)(unsafe.Pointer(&lParam))
+		mi.ItemHeight = uint32(s.px(40))
+		return 1
+	case wmDrawItem:
+		s.drawItemBuffered(*(**drawItemStruct)(unsafe.Pointer(&lParam)))
+		return 1
 	case wmCtlColorStatic, wmCtlColorListBox, wmCtlColorEdit:
-		bg := uintptr(colorWindow)
-		if lParam == s.status || lParam == s.nav {
-			bg = colorBtnFace
+		// Text boxes and lists are white inside their frames; the page list
+		// is the window grey; a shortcut box that records is tinted.
+		bg := colField
+		switch {
+		case lParam == s.nav:
+			bg = colBg
+		case lParam != 0 && lParam == s.recordingBox():
+			bg = colRecording
 		}
-		if lParam != 0 && lParam == s.recordingBox() {
-			pSetBkColor.Call(wParam, recordingColor)
-			return recordingBrush
-		}
-		c, _, _ := pGetSysColor.Call(bg)
-		pSetBkColor.Call(wParam, c)
-		if s.errs[lParam] {
-			pSetTextColor.Call(wParam, errTextColor)
-		}
-		brush, _, _ := pGetSysColorBrush.Call(bg)
-		return brush
+		pSetBkColor.Call(wParam, bg.ref())
+		pSetTextColor.Call(wParam, colText.ref())
+		return brushOf(bg)
 	case wmClose:
 		s.commitAll() // a text box that still has focus
 		s.closing = true
@@ -464,18 +482,52 @@ var settingsWndProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr
 
 // ---------------------------------------------------------------- layout
 
-// Layout in 96-DPI pixels; px scales to the screen.
+// Layout in 96-DPI pixels; px scales to the screen. The look follows the
+// Windows 11 Settings app: a page list on the left, the page title, and one
+// rounded card per setting with its control on the right.
 const (
-	sideW  = 200 // grey page list side
-	pageX  = 224 // left edge of the page
-	pageW  = 472 // width of the page
-	pageY  = 64  // top of a page's first control
-	rowH   = 26
-	editW  = 64
-	labelW = 150
+	clientW = 820
+	clientH = 560
+	sideW   = 240 // page list side
+	pageX   = 256 // left edge of the page
+	pageW   = 540 // width of the page
+	titleY  = 16
+	pageY   = 76 // top of a page's first card
+	cardH   = 64
+	cardGap = 6
+	fieldH  = 32 // text box frame
+	ctlH    = 38 // owner-drawn control: 32 visible plus the focus ring margin
+	toggleW = 110
+	pad     = 16 // inside a card
 )
 
 func (s *settingsWin) px(v int) int { return v * settingsRes.dpi / 96 }
+
+func (s *settingsWin) pxRect(x, y, w, h int) rect {
+	return rect{Left: int32(s.px(x)), Top: int32(s.px(y)), Right: int32(s.px(x + w)), Bottom: int32(s.px(y + h))}
+}
+
+// card is one setting's rounded box, painted by the window. Its title and
+// description are painted too; the control sits on its right.
+type card struct {
+	page, x, y, w, h int
+	title, desc      string
+	descCol          rgb
+	ctlW             int // width taken by the controls on the right; the text gets the rest
+}
+
+// note is text painted on a page outside the cards.
+type note struct {
+	page, x, y, w, h int
+	text             string
+}
+
+// frame is the painted Windows 11 border around a text box or list.
+type frame struct {
+	ctl              uintptr
+	page, x, y, w, h int
+	list             bool // lists have no bottom line
+}
 
 // add creates a child control. page -1 means always visible; otherwise it is
 // shown only on that page.
@@ -496,145 +548,165 @@ func (s *settingsWin) add(page int, class, text string, style, exStyle uint32, x
 	return c
 }
 
-func (s *settingsWin) label(page int, text string, x, y, w, h int) uintptr {
-	return s.add(page, "STATIC", text, ssNoPrefix, 0, x, y, w, h, 0)
-}
-
-func (s *settingsWin) check(page int, text string, x, y, w, id int, on bool, auto bool) uintptr {
-	style := uint32(bsCheckBox)
-	if auto {
-		style = bsAutoCheckBox
-	}
-	c := s.add(page, "BUTTON", text, style|wsTabStop|wsGroup, 0, x, y, w, 22, id)
-	setCheck(c, on)
+// addCard adds a full-width card at y on page.
+func (s *settingsWin) addCard(page, y, h int, title, desc string) *card {
+	c := &card{page: page, x: pageX, y: y, w: pageW, h: h, title: title, desc: desc, descCol: colText2, ctlW: 110}
+	s.cards = append(s.cards, c)
 	return c
 }
 
-func (s *settingsWin) button(page int, text string, x, y, w, id int) uintptr {
-	return s.add(page, "BUTTON", text, wsTabStop|wsGroup, 0, x, y, w, 28, id)
+// rightX is the x of a control w wide against the card's right edge, and
+// midY the y that centres a control h tall in a one-line card.
+func (c *card) rightX(w int) int { return c.x + c.w - pad + 3 - w }
+func (c *card) midY(h int) int   { return c.y + (c.h-h)/2 }
+
+func (s *settingsWin) addNote(page, x, y, w, h int, text string) {
+	s.notes = append(s.notes, note{page, x, y, w, h, text})
 }
 
+// odBtn creates an owner-drawn button; x, y, w, h include a 3-pixel margin
+// on each side for the focus ring.
+func (s *settingsWin) odBtn(page int, kind int, text string, x, y, w, h, id int, bg rgb) uintptr {
+	c := s.add(page, "BUTTON", text, bsOwnerDraw|wsTabStop|wsGroup, 0, x, y, w, h, id)
+	s.od[c] = &odCtl{kind: kind, bg: bg}
+	return c
+}
+
+func (s *settingsWin) toggle(c *card, id int, on bool) uintptr {
+	c.ctlW = toggleW
+	h := s.odBtn(c.page, odToggle, c.title, c.rightX(toggleW), c.midY(ctlH), toggleW, ctlH, id, colCard)
+	s.od[h].on = on
+	return h
+}
+
+func (s *settingsWin) button(page int, kind int, text string, x, y, w, id int, bg rgb) uintptr {
+	return s.odBtn(page, kind, text, x, y, w, ctlH, id, bg)
+}
+
+// edit creates a borderless text box inside a painted frame at x, y, w.
 func (s *settingsWin) edit(page int, text string, style uint32, x, y, w, id int) uintptr {
-	c := s.add(page, "EDIT", text, style|esAutoHScroll|wsTabStop|wsGroup, wsExClientEdge, x, y, w, 24, id)
+	c := s.add(page, "EDIT", text, style|esAutoHScroll|wsTabStop|wsGroup, 0, x+10, y+6, w-20, fieldH-11, id)
 	pSendMessageW.Call(c, emSetLimitText, 64, 0)
+	s.frames = append(s.frames, frame{c, page, x, y, w, fieldH, false})
 	return c
 }
 
-func (s *settingsWin) group(page int, text string, x, y, w, h int) {
-	s.add(page, "BUTTON", text, bsGroupBox, 0, x, y, w, h, 0)
+// list creates a list box inside a painted frame.
+func (s *settingsWin) list(page, x, y, w, h, id int, style uint32) uintptr {
+	c := s.add(page, "LISTBOX", "", style|lbsNoIntegralH|wsVScroll|wsTabStop|wsGroup, 0, x+6, y+5, w-12, h-10, id)
+	s.frames = append(s.frames, frame{c, page, x, y, w, h, true})
+	return c
 }
 
 func (s *settingsWin) build() {
 	c := &s.cfg
 
-	// Always visible: state, page list, page title.
-	s.status = s.label(-1, "", 16, 16, sideW-32, 40)
-	pSendMessageW.Call(s.status, wmSetFont, settingsRes.bold, 0)
-	s.nav = s.add(-1, "LISTBOX", "", lbsNotify|lbsNoIntegralH|wsTabStop|wsGroup, 0, 8, 68, sideW-16, 220, idNav)
+	// Always there: page list and the Pause button under it. The status card
+	// above the list is painted.
+	s.nav = s.add(-1, "LISTBOX", "", lbsNotify|lbsNoIntegralH|lbsOwnerFixed|lbsHasStrings|wsTabStop|wsGroup, 0,
+		8, 92, sideW-16, len(settingsPages)*40+4, idNav)
 	for _, p := range settingsPages {
 		pSendMessageW.Call(s.nav, lbAddString, 0, uintptr(unsafe.Pointer(utf16(p))))
 	}
-	s.title = s.label(-1, "", pageX, 14, pageW, 36)
-	pSendMessageW.Call(s.title, wmSetFont, settingsRes.head, 0)
+	s.sidePause = s.button(-1, odButton, "Pause Duck", 9, clientH-56, sideW-18, idSidePause, colBg)
 
 	// General
 	p, y := pageGeneral, pageY
-	s.pause = s.check(p, "Pause Duck", pageX, y, pageW, idPause, false, false)
-	s.force = s.check(p, "Keep taskbar hidden, whatever is in front", pageX, y+rowH, pageW, idForce, false, false)
-	y += 2*rowH + 14
-	s.group(p, "Delays", pageX, y, pageW, 92)
-	s.label(p, "Wait before hiding:", pageX+16, y+28, labelW, 20)
-	s.enter = s.edit(p, strconv.Itoa(c.EnterDelayMs), esNumber, pageX+16+labelW, y+24, editW, idEnter)
-	s.label(p, "ms", pageX+24+labelW+editW, y+28, 40, 20)
-	s.label(p, "Wait before showing:", pageX+16, y+60, labelW, 20)
-	s.leave = s.edit(p, strconv.Itoa(c.LeaveDelayMs), esNumber, pageX+16+labelW, y+56, editW, idLeave)
-	s.label(p, "ms", pageX+24+labelW+editW, y+60, 40, 20)
-	y += 92 + 14
-	s.group(p, "Startup", pageX, y, pageW, 112)
-	s.autostart = s.check(p, "Start with Windows", pageX+16, y+24, pageW-32, idAutostart, autostartEnabled(), true)
-	s.tray = s.check(p, "Show the icon in the notification area", pageX+16, y+24+rowH, pageW-32, idTray, c.TrayIcon, true)
-	s.label(p, "Without the icon, run duck.exe again to open this window.", pageX+34, y+24+2*rowH, pageW-50, 20)
-
-	// Apps: two lists side by side.
-	p, y = pageApps, pageY
-	colW := (pageW - 16) / 2
-	type col struct {
-		x                     int
-		text                  string
-		list                  []string
-		listID, editID, addID int
-		removeID              int
-		lb, ed                *uintptr
+	next := func(h int) int { r := y; y += h + cardGap; return r }
+	k := s.addCard(p, next(cardH), cardH, "Pause Duck", "Stop hiding the taskbar until you resume")
+	s.pause = s.toggle(k, idPause, false)
+	k = s.addCard(p, next(cardH), cardH, "Keep taskbar hidden", "Hide it whatever is in front, fullscreen or not")
+	s.force = s.toggle(k, idForce, false)
+	msBox := func(k *card, v, id int) uintptr {
+		x := k.rightX(80+36) - 3
+		k.ctlW = 120
+		s.addNote(p, x+88, k.midY(20), 30, 20, "ms")
+		return s.edit(p, strconv.Itoa(v), esNumber, x, k.midY(fieldH), 80, id)
 	}
-	for _, k := range []col{
-		{pageX, "Never hide the taskbar for:", c.Ignore, idIgnoreList, idIgnoreEdit, idIgnoreAdd, idIgnoreRemove, &s.ignoreList, &s.ignoreEdit},
-		{pageX + colW + 16, "Only hide it for (empty: any fullscreen app):", c.Whitelist, idWhiteList, idWhiteEdit, idWhiteAdd, idWhiteRemove, &s.whiteList, &s.whiteEdit},
-	} {
-		s.label(p, k.text, k.x, y, colW, 36)
-		*k.lb = s.add(p, "LISTBOX", "", lbsNotify|lbsNoIntegralH|wsVScroll|wsTabStop|wsGroup, wsExClientEdge, k.x, y+40, colW, 170, k.listID)
-		for _, a := range k.list {
-			pSendMessageW.Call(*k.lb, lbAddString, 0, uintptr(unsafe.Pointer(utf16(a))))
+	k = s.addCard(p, next(cardH), cardH, "Wait before hiding", "How long an app must stay fullscreen first")
+	s.enter = msBox(k, c.EnterDelayMs, idEnter)
+	k = s.addCard(p, next(cardH), cardH, "Wait before showing", "How long after you leave it the taskbar comes back")
+	s.leave = msBox(k, c.LeaveDelayMs, idLeave)
+	k = s.addCard(p, next(cardH), cardH, "Start with Windows", "Run Duck when you sign in")
+	s.autostart = s.toggle(k, idAutostart, autostartEnabled())
+	k = s.addCard(p, next(cardH), cardH, "Show the icon in the notification area", "Without it, run duck.exe again to open this window")
+	s.tray = s.toggle(k, idTray, c.TrayIcon)
+
+	// Apps and Hide for Apps: cards holding a list, with Remove at the top
+	// right and a box plus Add along the bottom.
+	listCard := func(p, y, listH int, title, desc string, items []string, listID, removeID, addID int) (lb uintptr, k *card, rowY int) {
+		h := 58 + listH + 10 + fieldH + pad
+		k = s.addCard(p, y, h, title, desc)
+		s.button(p, odButton, "Remove", k.rightX(96), y+10, 96, removeID, colCard)
+		lb = s.list(p, k.x+pad, y+58, k.w-2*pad, listH, listID, lbsNotify)
+		for _, a := range items {
+			pSendMessageW.Call(lb, lbAddString, 0, uintptr(unsafe.Pointer(utf16(a))))
 		}
-		*k.ed = s.edit(p, "", esLowercase, k.x, y+218, colW-80, k.editID)
-		s.button(p, "Add", k.x+colW-72, y+216, 72, k.addID)
-		s.button(p, "Remove", k.x, y+250, 90, k.removeID)
+		rowY = y + 58 + listH + 10
+		s.button(p, odAccent, "Add", k.rightX(86), rowY-3, 86, addID, colCard)
+		return lb, k, rowY
 	}
-	s.label(p, "Type a process name such as game.exe (Task Manager shows it under Details) and press Enter or Add.",
-		pageX, y+292, pageW, 40)
-
-	// Hide for Apps
-	p, y = pageAlways, pageY
-	s.label(p, "Hide the taskbar whenever one of these apps is in front, whatever the size of its window:", pageX, y, pageW, 36)
-	s.alwaysList = s.add(p, "LISTBOX", "", lbsNotify|lbsNoIntegralH|wsVScroll|wsTabStop|wsGroup, wsExClientEdge, pageX, y+40, pageW, 150, idAlwaysList)
-	for _, a := range c.AlwaysHide {
-		pSendMessageW.Call(s.alwaysList, lbAddString, 0, uintptr(unsafe.Pointer(utf16(a))))
+	p = pageApps
+	lb, k, rowY := listCard(p, pageY, 92, "Never hide the taskbar for", "These apps never hide it, even when fullscreen",
+		c.Ignore, idIgnoreList, idIgnoreRemove, idIgnoreAdd)
+	s.ignoreList = lb
+	s.ignoreEdit = s.edit(p, "", esLowercase, k.x+pad, rowY, k.w-2*pad-92, idIgnoreEdit)
+	lb, k, rowY = listCard(p, pageY+k.h+cardGap+6, 92, "Only hide the taskbar for", "If this list has apps, only they hide it",
+		c.Whitelist, idWhiteList, idWhiteRemove, idWhiteAdd)
+	s.whiteList = lb
+	s.whiteEdit = s.edit(p, "", esLowercase, k.x+pad, rowY, k.w-2*pad-92, idWhiteEdit)
+	for _, e := range []uintptr{s.ignoreEdit, s.whiteEdit} {
+		pSendMessageW.Call(e, emSetCueBanner, 0, uintptr(unsafe.Pointer(utf16("Process name, e.g. game.exe"))))
 	}
-	s.button(p, "Remove", pageX, y+198, 90, idAlwaysRemove)
-	s.label(p, "Pick a running app, or type a process name such as game.exe:", pageX, y+244, pageW, 20)
-	s.alwaysCombo = s.add(p, "COMBOBOX", "", cbsDropDown|cbsAutoHScroll|cbsSort|wsVScroll|wsTabStop|wsGroup, 0, pageX, y+268, pageW-80, 240, idAlwaysCombo)
-	s.button(p, "Add", pageX+pageW-72, y+267, 72, idAlwaysAdd)
-	s.label(p, "An app on the Apps page's \"Never hide\" list never hides the taskbar, even if it is here.", pageX, y+306, pageW, 40)
 
-	// Shortcuts: boxes that record the keys pressed (shortcutbox.go).
+	p = pageAlways
+	lb, k, rowY = listCard(p, pageY, 176, "Hide the taskbar for these apps", "Whenever one is in front, whatever the size of its window",
+		c.AlwaysHide, idAlwaysList, idAlwaysRemove, idAlwaysAdd)
+	s.alwaysList = lb
+	s.alwaysCombo = s.add(p, "COMBOBOX", "", cbsDropDown|cbsAutoHScroll|cbsSort|wsVScroll|wsTabStop|wsGroup, 0,
+		k.x+pad, rowY+2, k.w-2*pad-92, 240, idAlwaysCombo)
+	s.addNote(p, pageX+4, pageY+k.h+12, pageW-8, 40, "Pick a running app from the list, or type a process name such as game.exe. "+
+		"Apps on the Apps page's \"Never hide\" list never hide the taskbar, even if they are here.")
+
+	// Shortcuts: boxes that record the keys pressed (shortcutbox.go). The
+	// card's description shows hints and problems.
 	p, y = pageShortcuts, pageY
 	s.hkFocus = -1
 	for i := range hotkeySlots {
-		s.label(p, shortcutLabels[i]+":", pageX, y+4, labelW, 20)
-		s.hkBox[i] = s.shortcutBox(p, i, pageX+labelW, y, 180, idHotkey+i)
-		s.button(p, "Clear", pageX+labelW+188, y-2, 72, idHotkeyClear+i)
-		s.hkNote[i] = s.label(p, "", pageX+labelW, y+30, pageW-labelW, 20)
-		y += 66
+		k := s.addCard(p, next(cardH), cardH, shortcutLabels[i], "")
+		s.hkCard[i] = k
+		k.ctlW = 180 + 8 + 86
+		s.button(p, odButton, "Clear", k.rightX(86), k.midY(ctlH), 86, idHotkeyClear+i, colCard)
+		s.hkBox[i] = s.shortcutBox(p, i, k.rightX(86)-8-180, k.midY(fieldH), 180, idHotkey+i)
 	}
-	y += 6
-	s.label(p, "Click a box and press the new shortcut. Any key works, with or without Ctrl, Alt, Shift or Win. "+
-		"Esc cancels; Backspace or Clear turns the shortcut off.", pageX, y, pageW, 60)
+	s.addNote(p, pageX+4, y+6, pageW-8, 40, "Click a box and press the new shortcut. Any key works, with or without "+
+		"Ctrl, Alt, Shift or Win. Esc cancels; Backspace or Clear turns the shortcut off.")
 
 	// Monitors
 	p, y = pageMonitors, pageY
-	s.label(p, "When an app goes fullscreen:", pageX, y, pageW, 20)
-	s.perAll = s.add(p, "BUTTON", "Hide the taskbar on every monitor", bsAutoRadioButton|wsTabStop|wsGroup, 0, pageX+8, y+24, pageW-8, 22, idPerAll)
-	s.perOne = s.add(p, "BUTTON", "Hide only the taskbar on the app's monitor", bsAutoRadioButton, 0, pageX+8, y+24+rowH, pageW-8, 22, idPerOne)
-	setCheck(s.perAll, !c.PerMonitor)
-	setCheck(s.perOne, c.PerMonitor)
-	y += 24 + 2*rowH + 18
-	s.label(p, "Connected monitors:", pageX, y, pageW, 20)
-	s.monList = s.add(p, "LISTBOX", "", lbsNoSel|lbsNoIntegralH|wsVScroll|wsGroup, wsExClientEdge, pageX, y+24, pageW, 120, 0)
+	k = s.addCard(p, next(cardH), cardH, "Which taskbars to hide", "When an app goes fullscreen")
+	segX := k.rightX(150 + 130 + 4)
+	k.ctlW = 150 + 130 + 4
+	s.perAll = s.button(p, odSegment, "Every monitor", segX, k.midY(ctlH), 130, idPerAll, colCard)
+	s.perOne = s.button(p, odSegment, "The app's monitor only", segX+134, k.midY(ctlH), 150, idPerOne, colCard)
+	s.od[s.perAll].on, s.od[s.perOne].on = !c.PerMonitor, c.PerMonitor
+	k = s.addCard(p, next(58+120+pad), 58+120+pad, "Connected monitors", "As Windows names them")
+	s.monList = s.list(p, k.x+pad, k.y+58, k.w-2*pad, 120, 0, lbsNoSel)
 	s.fillMonitors()
 
 	// Advanced
 	p, y = pageAdvanced, pageY
-	s.reassert = s.check(p, "Hide the taskbar again if Explorer brings it back", pageX, y, pageW, idReassert, c.Reassert, true)
-	y += rowH + 10
-	s.label(p, "Check the front window every", pageX, y+4, 190, 20)
-	s.poll = s.edit(p, strconv.Itoa(c.PollMs), esNumber, pageX+190, y, editW, idPoll)
-	s.label(p, "ms (at least 50)", pageX+198+editW, y+4, 140, 20)
-	y += 48
-	s.group(p, "Files", pageX, y, pageW, 64)
-	s.button(p, "Open config.json", pageX+16, y+24, 140, idOpenConfig)
-	s.button(p, "Open duck.log", pageX+164, y+24, 140, idOpenLog)
-	y += 64 + 14
-	s.group(p, "Quit", pageX, y, pageW, 64)
-	s.quit = s.button(p, quitText(), pageX+16, y+24, 180, idQuit)
+	k = s.addCard(p, next(cardH), cardH, "Hide the taskbar again if Explorer brings it back", "For example after Explorer restarts")
+	s.reassert = s.toggle(k, idReassert, c.Reassert)
+	k = s.addCard(p, next(cardH), cardH, "Check the front window every", "Lower reacts sooner; at least 50")
+	s.poll = msBox(k, c.PollMs, idPoll)
+	k = s.addCard(p, next(cardH), cardH, "Settings and log", "config.json and duck.log, next to duck.exe")
+	k.ctlW = 110 + 6 + 120
+	s.button(p, odButton, "Open log", k.rightX(110), k.midY(ctlH), 110, idOpenLog, colCard)
+	s.button(p, odButton, "Open config", k.rightX(110)-6-120, k.midY(ctlH), 120, idOpenConfig, colCard)
+	k = s.addCard(p, next(cardH), cardH, "Quit Duck", "Any taskbar Duck hid comes back")
+	k.ctlW = 200
+	s.quit = s.button(p, odButton, quitText(), k.rightX(200), k.midY(ctlH), 200, idQuit, colCard)
 }
 
 // showPage shows page i and hides the others.
@@ -650,7 +722,7 @@ func (s *settingsWin) showPage(i int) {
 		}
 	}
 	pSendMessageW.Call(s.nav, lbSetCurSel, uintptr(i), 0)
-	setText(s.title, settingsPages[i])
+	pInvalidateRect.Call(s.hwnd, 0, 0)
 }
 
 func (s *settingsWin) fillMonitors() {
@@ -660,50 +732,191 @@ func (s *settingsWin) fillMonitors() {
 	}
 }
 
+// ---------------------------------------------------------------- painting
+
+// statusRect is the status card at the top of the page list.
+func (s *settingsWin) statusRect() rect { return s.pxRect(12, 12, sideW-24, 66) }
+
+// paint draws everything that is not a control: background, status card,
+// page title, cards with their text, notes and the frames of text boxes and
+// lists. Controls draw themselves on top (the window clips its children).
+func (s *settingsWin) paint(hdc uintptr) {
+	var cr rect
+	pGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&cr)))
+	fillRect(hdc, cr, colBg)
+	f := func(v int) float64 { return float64(s.px(v)) }
+	fr := func(x, y, w, h int) (float64, float64, float64, float64) {
+		return f(x), f(y), f(x+w) - f(x), f(y+h) - f(y)
+	}
+
+	cv := newCanvas(hdc)
+	x, y, w, h := fr(12, 12, sideW-24, 66)
+	cv.card(x, y, w, h, f(6), colCard, colCardBorder)
+	cv.fillEllipse(f(26), f(12+66/2-5), f(10), f(10), s.statusDot)
+	for _, k := range s.cards {
+		if k.page == s.page {
+			x, y, w, h := fr(k.x, k.y, k.w, k.h)
+			cv.card(x, y, w, h, f(6), colCard, colCardBorder)
+		}
+	}
+	for _, fm := range s.frames {
+		if fm.page != s.page {
+			continue
+		}
+		fill := colField
+		if fm.ctl == s.recordingBox() {
+			fill = colRecording
+		}
+		x, y, w, h := fr(fm.x, fm.y, fm.w, fm.h)
+		cv.card(x, y, w, h, f(4), fill, colCardBorder)
+	}
+	cv.close()
+
+	// Bottom line of each text box: accent and thicker while it has focus.
+	focus, _, _ := pGetFocus.Call()
+	for _, fm := range s.frames {
+		if fm.page != s.page || fm.list {
+			continue
+		}
+		line, col := 1, colFieldLine
+		if fm.ctl == focus {
+			line, col = 2, colAccent
+		}
+		r := s.pxRect(fm.x+4, fm.y+fm.h-1, fm.w-8, 1)
+		r.Top = r.Bottom - int32(s.px(line))
+		fillRect(hdc, r, col)
+	}
+
+	sr := s.pxRect(44, 21, sideW-68, 22)
+	drawText(hdc, s.statusTitle, settingsRes.strong, colText, sr, dtSingleLine|dtEndEllipsis)
+	sr = s.pxRect(44, 43, sideW-68, 20)
+	drawText(hdc, s.statusSub, settingsRes.small, colText2, sr, dtSingleLine|dtEndEllipsis)
+
+	drawText(hdc, settingsPages[s.page], settingsRes.head, colText, s.pxRect(pageX, titleY, pageW, 44), dtSingleLine|dtVCenter)
+	for _, k := range s.cards {
+		if k.page != s.page {
+			continue
+		}
+		textW := k.w - 2*pad - k.ctlW - 16 // the right side is the controls'
+		if k.h > cardH {
+			textW = k.w - 2*pad - 110 // tall cards: only Remove is beside the text
+		}
+		top := k.y + 12
+		if k.h == cardH && k.desc == "" {
+			top = k.y + (k.h-20)/2
+		} else if k.h == cardH {
+			top = k.y + 13
+		}
+		drawText(hdc, k.title, settingsRes.font, colText, s.pxRect(k.x+pad, top, textW, 20), dtSingleLine|dtEndEllipsis)
+		if k.desc != "" {
+			drawText(hdc, k.desc, settingsRes.small, k.descCol, s.pxRect(k.x+pad, top+21, textW, 18), dtSingleLine|dtEndEllipsis)
+		}
+	}
+	for _, n := range s.notes {
+		if n.page == s.page {
+			drawText(hdc, n.text, settingsRes.small, colText2, s.pxRect(n.x, n.y, n.w, n.h), dtWordBreak)
+		}
+	}
+}
+
+// paintBuffered paints into an off-screen bitmap first, so nothing flickers.
+func (s *settingsWin) paintBuffered(hdc uintptr) {
+	var cr rect
+	pGetClientRect.Call(s.hwnd, uintptr(unsafe.Pointer(&cr)))
+	mem, _, _ := pCreateCompatibleDC.Call(hdc)
+	bmp, _, _ := pCreateCompatibleBitmap.Call(hdc, uintptr(cr.Right), uintptr(cr.Bottom))
+	old, _, _ := pSelectObject.Call(mem, bmp)
+	s.paint(mem)
+	pBitBlt.Call(hdc, 0, 0, uintptr(cr.Right), uintptr(cr.Bottom), mem, 0, 0, srcCopy)
+	pSelectObject.Call(mem, old)
+	pDeleteObject.Call(bmp)
+	pDeleteDC.Call(mem)
+}
+
+// invalidateFrame repaints the frame around ctl (its focus line or tint).
+func (s *settingsWin) invalidateFrame(ctl uintptr) {
+	for _, fm := range s.frames {
+		if fm.ctl == ctl {
+			r := s.pxRect(fm.x-2, fm.y-2, fm.w+4, fm.h+4)
+			pInvalidateRect.Call(s.hwnd, uintptr(unsafe.Pointer(&r)), 0)
+		}
+	}
+}
+
+func (s *settingsWin) invalidateCard(k *card) {
+	r := s.pxRect(k.x, k.y, k.w, k.h)
+	pInvalidateRect.Call(s.hwnd, uintptr(unsafe.Pointer(&r)), 0)
+}
+
+// setOn sets a switch or segment and repaints it if it changed.
+func (s *settingsWin) setOn(c uintptr, on bool) {
+	if od := s.od[c]; od != nil && od.on != on {
+		od.on = on
+		pInvalidateRect.Call(c, 0, 0)
+	}
+}
+
 // refresh shows state that changes outside the window: the status, Pause and
 // Keep taskbar hidden (tray menu, hotkeys) and the shortcut hints.
 func (s *settingsWin) refresh() {
-	s.setTextOnce(s.status, statusText())
-	setCheck(s.pause, paused.Load())
-	setCheck(s.force, forceHide.Load())
+	if t, sub, dot := statusParts(); t != s.statusTitle || sub != s.statusSub || dot != s.statusDot {
+		s.statusTitle, s.statusSub, s.statusDot = t, sub, dot
+		r := s.statusRect()
+		pInvalidateRect.Call(s.hwnd, uintptr(unsafe.Pointer(&r)), 0)
+	}
+	s.setOn(s.pause, paused.Load())
+	s.setOn(s.force, forceHide.Load())
+	side := "Pause Duck"
+	if paused.Load() {
+		side = "Resume Duck"
+	}
+	s.setTextOnce(s.sidePause, side)
 	s.setTextOnce(s.quit, quitText())
 	for i := range hotkeySlots {
-		note, saved := s.hkNote[i], *s.shortcut(i)
-		text, isErr := "", false
+		saved := *s.shortcut(i)
+		text, col := shortcutHints[i], colText2
 		switch {
 		case s.hkMsg[i] != "":
-			text, isErr = s.hkMsg[i], true
+			text, col = s.hkMsg[i], colError
 		case s.hkFocus == i && s.hkRecording:
-			text = "Press the new shortcut..."
+			text, col = "Press the new shortcut...", colAccent
 		case parseErr(saved) != nil: // a hand-edited config.json
-			text, isErr = "Not valid: "+parseErr(saved).Error(), true
+			text, col = "Not valid: "+parseErr(saved).Error(), colError
 		}
-		if s.errs[note] != isErr {
-			s.errs[note] = isErr
-			s.texts[note] = "" // repaint in the new colour
+		if k := s.hkCard[i]; k != nil && (k.desc != text || k.descCol != col) {
+			k.desc, k.descCol = text, col
+			s.invalidateCard(k)
 		}
-		s.setTextOnce(note, text)
 	}
 }
+
+// shortcutHints describe each shortcut on its card, in hotkeySlots order.
+var shortcutHints = [len(hotkeySlots)]string{"Pauses or resumes Duck", "Turns Keep taskbar hidden on or off"}
 
 func parseErr(hotkey string) error {
 	_, err := parseHotkey(hotkey)
 	return err
 }
 
-// statusText describes the state for the top of the page list, from the
-// tray tooltip the main loop keeps up to date.
-func statusText() string {
+// statusParts describes the state for the status card: a title, a detail
+// line and the colour of the dot, from the tray tooltip the main loop keeps
+// up to date.
+func statusParts() (title, sub string, dot rgb) {
 	tip := "idle"
 	if p := trayTip.Load(); p != nil {
 		tip = strings.TrimPrefix(*p, "Duck - ")
 	}
-	if tip == "idle" || tip == "Duck" {
-		return "Watching for fullscreen apps"
+	switch {
+	case tip == "paused":
+		return "Paused", "Hiding is off until you resume", colWarn
+	case tip == "keeping taskbar hidden":
+		return "Keeping taskbar hidden", "Whatever is in front", colGood
+	case strings.HasPrefix(tip, "taskbar hidden for "):
+		return "Taskbar hidden", "for " + strings.TrimPrefix(tip, "taskbar hidden for "), colGood
+	case tip == "taskbar hidden":
+		return "Taskbar hidden", "", colGood
 	}
-	r := []rune(tip)
-	r[0] = unicode.ToUpper(r[0])
-	return string(r)
+	return "Watching", "Nothing fullscreen right now", colIdle
 }
 
 // ---------------------------------------------------------------- commands
@@ -734,26 +947,34 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 		}
 	case id == idAlwaysCombo && code == cbnDropDown:
 		s.fillRunningApps()
+	case code == enSetFocus && id != idNav:
+		s.invalidateFrame(ctl)
 	case code == enKillFocus:
 		s.commitEdit(ctl)
+		s.invalidateFrame(ctl)
 	case code != bnClicked:
-	case id == idPause:
+	case id == idPause || id == idSidePause:
 		togglePause("settings")
 		s.refresh()
 	case id == idForce:
 		toggleForceHide("settings")
 		s.refresh()
 	case id == idAutostart:
-		setAutostart(getCheck(ctl))
-		setCheck(ctl, autostartEnabled()) // show what the registry really says
+		setAutostart(!s.od[ctl].on)
+		s.setOn(ctl, autostartEnabled()) // show what the registry really says
 	case id == idTray:
-		s.cfg.TrayIcon = getCheck(ctl)
+		s.cfg.TrayIcon = !s.cfg.TrayIcon
+		s.setOn(ctl, s.cfg.TrayIcon)
 		s.save("tray_icon", s.cfg.TrayIcon)
 	case id == idReassert:
-		s.cfg.Reassert = getCheck(ctl)
+		s.cfg.Reassert = !s.cfg.Reassert
+		s.setOn(ctl, s.cfg.Reassert)
 		s.save("reassert", s.cfg.Reassert)
 	case id == idPerAll || id == idPerOne:
-		if v := id == idPerOne; v != s.cfg.PerMonitor {
+		v := id == idPerOne
+		s.setOn(s.perAll, !v)
+		s.setOn(s.perOne, v)
+		if v != s.cfg.PerMonitor {
 			s.cfg.PerMonitor = v
 			s.save("per_monitor", v)
 		}
@@ -895,21 +1116,6 @@ func (s *settingsWin) save(key string, v any) {
 }
 
 // ---------------------------------------------------------------- helpers
-
-func setCheck(c uintptr, on bool) {
-	v := uintptr(0)
-	if on {
-		v = 1
-	}
-	if cur, _, _ := pSendMessageW.Call(c, bmGetCheck, 0, 0); cur != v {
-		pSendMessageW.Call(c, bmSetCheck, v, 0)
-	}
-}
-
-func getCheck(c uintptr) bool {
-	v, _, _ := pSendMessageW.Call(c, bmGetCheck, 0, 0)
-	return v == 1
-}
 
 func setText(c uintptr, text string) {
 	pSetWindowTextW.Call(c, uintptr(unsafe.Pointer(utf16(text))))
