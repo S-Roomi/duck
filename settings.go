@@ -84,9 +84,6 @@ const (
 	lbsNotify         = 0x0001
 	lbsNoIntegralH    = 0x0100
 	lbsNoSel          = 0x4000
-	cbsDropDown       = 0x0002 // a text box with a list: pick or type
-	cbsAutoHScroll    = 0x0040
-	cbsSort           = 0x0100
 	ssNoPrefix        = 0x0080 // show "&" in app names literally
 
 	wmPaint            = 0x000F
@@ -109,9 +106,6 @@ const (
 	lbSetCurSel        = 0x0186
 	lbGetCurSel        = 0x0188
 	emSetLimitText     = 0x00C5
-	cbAddString        = 0x0143
-	cbResetContent     = 0x014B
-	cbnDropDown        = 7
 	idOK               = 1 // Enter in the window (IsDialogMessage)
 	idCancel           = 2 // Esc
 	colorWindow        = 5
@@ -162,13 +156,16 @@ const (
 	idOpenLog
 	idQuit
 	idAlwaysList
-	idAlwaysCombo
+	idAlwaysEdit
 	idAlwaysAdd
 	idAlwaysRemove
 	idSidePause
 	idThemeSystem // idThemeSystem+i is themes[i]
 	idThemeLight
 	idThemeDark
+	idIgnoreArrow // the pickers' arrow buttons
+	idWhiteArrow
+	idAlwaysArrow
 )
 
 // The pages, in the order of the list on the left.
@@ -216,6 +213,7 @@ var (
 		font, small     uintptr // body text, descriptions
 		strong, head    uintptr // status title, page title
 		icon            uintptr // page list icons
+		iconSmall       uintptr // chevron of the app pickers
 		iconBig, iconSm uintptr
 	}
 )
@@ -242,9 +240,8 @@ type settingsWin struct {
 	nav, sidePause                          uintptr
 	pause, force, enter, leave              uintptr
 	autostart, tray                         uintptr
-	ignoreList, ignoreEdit                  uintptr
-	whiteList, whiteEdit                    uintptr
-	alwaysList, alwaysCombo                 uintptr
+	ignoreList, whiteList, alwaysList       uintptr
+	ignorePick, whitePick, alwaysPick       *picker                   // app pickers (picker.go)
 	hkBox                                   [len(hotkeySlots)]uintptr // shortcut boxes (shortcutbox.go)
 	hkCard                                  [len(hotkeySlots)]*card   // their cards; the description shows hints
 	hkMsg                                   [len(hotkeySlots)]string  // problem with the last keys pressed in each box
@@ -254,9 +251,11 @@ type settingsWin struct {
 	quit                                    uintptr
 	themeBtn                                [len(themes)]uintptr // System, Light, Dark
 
-	dark, themed bool      // colours in use; themed once applyTheme has run
-	built        bool      // controls exist
-	themedCtls   []uintptr // lists and the combo box: dark scroll bars (theme.go)
+	dark, themed bool        // colours in use; themed once applyTheme has run
+	built        bool        // controls exist
+	themedCtls   []uintptr   // lists and the combo box: dark scroll bars (theme.go)
+	pickers      []*picker   // the app pickers (picker.go)
+	pick         pickerState // their popup list
 }
 
 // openSettings shows the settings window, or brings it to the front if it is
@@ -326,7 +325,8 @@ func initSettingsResources() {
 	display := pickFace("Segoe UI Variable Display", "Segoe UI")
 	r.font, r.small, r.strong = makeFont(text, 14, 400), makeFont(text, 12, 400), makeFont(text, 14, 600)
 	r.head = makeFont(display, 28, 600)
-	r.icon = makeFont(pickFace("Segoe Fluent Icons", "Segoe MDL2 Assets"), 16, 400)
+	iconFace := pickFace("Segoe Fluent Icons", "Segoe MDL2 Assets")
+	r.icon, r.iconSmall = makeFont(iconFace, 16, 400), makeFont(iconFace, 10, 400)
 	startGdiplus()
 	r.iconBig = makeIcon(smCxIcon, smCyIcon, 32)
 	r.iconSm = makeTrayIcon()
@@ -344,6 +344,7 @@ func initSettingsResources() {
 	}
 	wc.CbSize = uint32(unsafe.Sizeof(wc))
 	pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+	registerPickerClass(hInst, cursor)
 }
 
 func runSettingsWindow() {
@@ -411,6 +412,10 @@ func runSettingsWindow() {
 		if int32(r) <= 0 {
 			break
 		}
+		// Keys for an open app picker list, before the dialog keys below.
+		if s.pickerKey(&m) {
+			continue
+		}
 		// Tab, arrow keys, Enter and Esc between the controls.
 		if ok, _, _ := pIsDialogMessageW.Call(hwnd, uintptr(unsafe.Pointer(&m))); ok != 0 {
 			continue
@@ -458,7 +463,7 @@ var settingsWndProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr
 		return 0
 	case wmMeasureItem:
 		mi := *(**measureItemStruct)(unsafe.Pointer(&lParam))
-		mi.ItemHeight = uint32(s.px(40))
+		mi.ItemHeight = uint32(s.px(40)) // page list
 		return 1
 	case wmDrawItem:
 		s.drawItemBuffered(*(**drawItemStruct)(unsafe.Pointer(&lParam)))
@@ -476,7 +481,21 @@ var settingsWndProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr
 		pSetBkColor.Call(wParam, bg.ref())
 		pSetTextColor.Call(wParam, colText.ref())
 		return brushOf(bg)
+	case wmMouseWheel:
+		// The text box has the focus, so the wheel comes here; it scrolls
+		// an open picker list.
+		if s.pick.open != nil {
+			s.pickerWheel(wParam)
+			return 0
+		}
+	case wmActivate:
+		if wParam&0xFFFF == 0 { // another app came to the front
+			s.closePicker()
+		}
+	case wmMove:
+		s.closePicker() // it would be left behind
 	case wmClose:
+		s.closePicker()
 		s.commitAll() // a text box that still has focus
 		s.closing = true
 		pDestroyWindow.Call(hwnd)
@@ -643,7 +662,11 @@ func (s *settingsWin) build() {
 	s.tray = s.toggle(k, idTray, c.TrayIcon)
 
 	// Apps and Hide for Apps: cards holding a list, with Remove at the top
-	// right and a box plus Add along the bottom.
+	// right and a picker (type a name, or pick a running app from its list)
+	// plus Add along the bottom.
+	appPicker := func(p int, k *card, rowY, editID, arrowID int) *picker {
+		return s.newPicker(p, k.x+pad, rowY, k.w-2*pad-92, editID, arrowID)
+	}
 	listCard := func(p, y, listH int, title, desc string, items []string, listID, removeID, addID int) (lb uintptr, k *card, rowY int) {
 		h := 58 + listH + 10 + fieldH + pad
 		k = s.addCard(p, y, h, title, desc)
@@ -660,22 +683,17 @@ func (s *settingsWin) build() {
 	lb, k, rowY := listCard(p, pageY, 92, "Never hide the taskbar for", "These apps never hide it, even when fullscreen",
 		c.Ignore, idIgnoreList, idIgnoreRemove, idIgnoreAdd)
 	s.ignoreList = lb
-	s.ignoreEdit = s.edit(p, "", esLowercase, k.x+pad, rowY, k.w-2*pad-92, idIgnoreEdit)
+	s.ignorePick = appPicker(p, k, rowY, idIgnoreEdit, idIgnoreArrow)
 	lb, k, rowY = listCard(p, pageY+k.h+cardGap+6, 92, "Only hide the taskbar for", "If this list has apps, only they hide it",
 		c.Whitelist, idWhiteList, idWhiteRemove, idWhiteAdd)
 	s.whiteList = lb
-	s.whiteEdit = s.edit(p, "", esLowercase, k.x+pad, rowY, k.w-2*pad-92, idWhiteEdit)
-	for _, e := range []uintptr{s.ignoreEdit, s.whiteEdit} {
-		pSendMessageW.Call(e, emSetCueBanner, 0, uintptr(unsafe.Pointer(utf16("Process name, e.g. game.exe"))))
-	}
+	s.whitePick = appPicker(p, k, rowY, idWhiteEdit, idWhiteArrow)
 
 	p = pageAlways
 	lb, k, rowY = listCard(p, pageY, 176, "Hide the taskbar for these apps", "Whenever one is in front, whatever the size of its window",
 		c.AlwaysHide, idAlwaysList, idAlwaysRemove, idAlwaysAdd)
 	s.alwaysList = lb
-	s.alwaysCombo = s.add(p, "COMBOBOX", "", cbsDropDown|cbsAutoHScroll|cbsSort|wsVScroll|wsTabStop|wsGroup, 0,
-		k.x+pad, rowY+2, k.w-2*pad-92, 240, idAlwaysCombo)
-	s.themedCtls = append(s.themedCtls, s.alwaysCombo)
+	s.alwaysPick = appPicker(p, k, rowY, idAlwaysEdit, idAlwaysArrow)
 	s.addNote(p, pageX+4, pageY+k.h+12, pageW-8, 40, "Pick a running app from the list, or type a process name such as game.exe. "+
 		"Apps on the Apps page's \"Never hide\" list never hide the taskbar, even if they are here.")
 
@@ -733,6 +751,7 @@ func (s *settingsWin) build() {
 // Only while the window is on screen: turning drawing back on also marks a
 // hidden window visible, and the first page is set up before it is shown.
 func (s *settingsWin) showPage(i int) {
+	s.closePicker()
 	s.page = i
 	visible, _, _ := pIsWindowVisible.Call(s.hwnd)
 	if visible != 0 {
@@ -963,13 +982,12 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 	switch {
 	case id == idOK: // Enter
 		f, _, _ := pGetFocus.Call()
-		parent, _, _ := pGetParent.Call(f) // the edit inside the combo box has the focus
-		switch {
-		case f == s.ignoreEdit:
+		switch f {
+		case s.ignorePick.edit:
 			s.addApp(appsIgnore)
-		case f == s.whiteEdit:
+		case s.whitePick.edit:
 			s.addApp(appsWhite)
-		case parent == s.alwaysCombo:
+		case s.alwaysPick.edit:
 			s.addApp(appsAlways)
 		default:
 			s.commitAll()
@@ -980,14 +998,30 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 		if i, _, _ := pSendMessageW.Call(s.nav, lbGetCurSel, 0, 0); int(i) >= 0 && int(i) < len(settingsPages) {
 			s.showPage(int(i))
 		}
-	case id == idAlwaysCombo && code == cbnDropDown:
-		s.fillRunningApps()
+	case code == enChange:
+		// Typing in a picker shows the running apps that match.
+		if p := s.pickerOf(ctl); p != nil && !s.pick.quiet {
+			if s.pick.open == p {
+				s.filterPicker(true)
+				s.placePicker()
+			} else if f, _, _ := pGetFocus.Call(); f == ctl && strings.TrimSpace(getText(ctl)) != "" {
+				s.openPicker(p, true)
+			}
+		}
 	case code == enSetFocus && id != idNav:
 		s.invalidateFrame(ctl)
 	case code == enKillFocus:
 		s.commitEdit(ctl)
 		s.invalidateFrame(ctl)
 	case code != bnClicked:
+	case id == idIgnoreArrow || id == idWhiteArrow || id == idAlwaysArrow:
+		p := s.pickerOf(ctl)
+		pSetFocus.Call(p.edit) // the text box keeps the keyboard, not the arrow
+		if s.pick.open == p {
+			s.closePicker()
+		} else {
+			s.openPicker(p, false)
+		}
 	case id == idPause || id == idSidePause:
 		togglePause("settings")
 		s.refresh()
@@ -1098,25 +1132,16 @@ const (
 	appsAlways
 )
 
-// appList returns the list box, the text box (or combo box) to add from, the
+// appList returns the list box, the text box to add from, the
 // saved list and the config key of one app list.
 func (s *settingsWin) appList(k appKind) (lb, ed uintptr, list *[]string, key string) {
 	switch k {
 	case appsWhite:
-		return s.whiteList, s.whiteEdit, &s.cfg.Whitelist, "whitelist"
+		return s.whiteList, s.whitePick.edit, &s.cfg.Whitelist, "whitelist"
 	case appsAlways:
-		return s.alwaysList, s.alwaysCombo, &s.cfg.AlwaysHide, "always_hide"
+		return s.alwaysList, s.alwaysPick.edit, &s.cfg.AlwaysHide, "always_hide"
 	}
-	return s.ignoreList, s.ignoreEdit, &s.cfg.Ignore, "ignore"
-}
-
-// fillRunningApps puts the apps that have a window open into the Hide for Apps
-// combo box. It runs each time the list drops down, so it is never stale.
-func (s *settingsWin) fillRunningApps() {
-	pSendMessageW.Call(s.alwaysCombo, cbResetContent, 0, 0)
-	for _, a := range runningApps() {
-		pSendMessageW.Call(s.alwaysCombo, cbAddString, 0, uintptr(unsafe.Pointer(utf16(a))))
-	}
+	return s.ignoreList, s.ignorePick.edit, &s.cfg.Ignore, "ignore"
 }
 
 func (s *settingsWin) addApp(k appKind) {
@@ -1125,7 +1150,9 @@ func (s *settingsWin) addApp(k appKind) {
 	if name == "" {
 		return
 	}
+	s.pick.quiet = true
 	setText(ed, "")
+	s.pick.quiet = false
 	if i := slices.Index(*list, name); i >= 0 {
 		pSendMessageW.Call(lb, lbSetCurSel, uintptr(i), 0)
 		return

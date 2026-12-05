@@ -287,6 +287,7 @@ const (
 	odAccent         // filled with the accent colour
 	odToggle         // on/off switch
 	odSegment        // one half of a two-way choice
+	odChevron        // a picker's arrow (picker.go)
 )
 
 // odCtl is an owner-drawn button's kind, state and background.
@@ -374,6 +375,7 @@ func (s *settingsWin) drawItem(di *drawItemStruct) {
 	var textCol rgb = colText
 	var textRect = rect{Left: r.Left + int32(m), Top: r.Top, Right: r.Right - int32(m), Bottom: r.Bottom}
 	textFlags := uintptr(dtCenter | dtVCenter | dtSingleLine)
+	font := settingsRes.font
 
 	switch od.kind {
 	case odToggle:
@@ -411,7 +413,12 @@ func (s *settingsWin) drawItem(di *drawItemStruct) {
 		if focus {
 			cv.strokeRound(x+m-f(2), y+m-f(2), w-2*m+f(4), h-2*m+f(4), f(6), f(2), colText)
 		}
+	case odChevron:
+		if pressed || (s.pick.open != nil && s.pick.open.arrow == di.HwndItem) {
+			cv.fillRound(x+f(2), y+f(2), w-f(4), h-f(4), f(4), colNavSel)
+		}
+		text, font, textCol = glyphChevron, settingsRes.iconSmall, colText2
 	}
 	cv.close()
-	drawText(di.Hdc, text, settingsRes.font, textCol, textRect, textFlags)
+	drawText(di.Hdc, text, font, textCol, textRect, textFlags)
 }
