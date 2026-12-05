@@ -15,7 +15,8 @@ import (
 //
 // The box never shows a caret or selected text: focus and mouse clicks are
 // handled here instead of by the EDIT control, and while it records it is
-// tinted (WM_CTLCOLORSTATIC in settings.go) so it is clear it is listening.
+// tinted (WM_CTLCOLORSTATIC and its frame in settings.go) so it is clear it
+// is listening.
 
 var (
 	pSetWindowLongPtrW = user32.NewProc("SetWindowLongPtrW")
@@ -57,18 +58,14 @@ const (
 	vkRWin          = 0x5C
 	keyDownBit      = 0x8000
 	gwlpWndProcArg  = -4
-	recordingColor  = 0x00FBF1E5 // BGR of a light blue, the box while it records
 )
 
 // shortcutLabels name the shortcuts, in hotkeySlots order.
 var shortcutLabels = [len(hotkeySlots)]string{"Pause / Resume", "Keep taskbar hidden"}
 
-var (
-	// shortcutEditProc is the EDIT class's own window procedure, which the
-	// boxes pass everything else on to. Set when the first box is made.
-	shortcutEditProc uintptr
-	recordingBrush   uintptr // made once, kept for the life of the process
-)
+// shortcutEditProc is the EDIT class's own window procedure, which the
+// boxes pass everything else on to. Set when the first box is made.
+var shortcutEditProc uintptr
 
 // gwlpWndProc is gwlpWndProcArg as a variable: a negative constant cannot be
 // converted to uintptr, a variable can (it wraps, as Win32 expects).
@@ -79,9 +76,6 @@ func (s *settingsWin) shortcutBox(page, i, x, y, w, id int) uintptr {
 	c := s.edit(page, shortcutDisplay(*s.shortcut(i)), esReadOnly|esCenter, x, y, w, id)
 	old, _, _ := pSetWindowLongPtrW.Call(c, uintptr(gwlpWndProc), shortcutBoxProc)
 	shortcutEditProc = old
-	if recordingBrush == 0 {
-		recordingBrush, _, _ = pCreateSolidBrush.Call(recordingColor)
-	}
 	return c
 }
 
@@ -117,6 +111,7 @@ func (s *settingsWin) recordingBox() uintptr {
 func (s *settingsWin) setRecording(i int, on bool) {
 	s.hkRecording = on
 	pInvalidateRect.Call(s.hkBox[i], 0, 1)
+	s.invalidateFrame(s.hkBox[i]) // the frame around it is tinted too
 	s.refresh()
 }
 
