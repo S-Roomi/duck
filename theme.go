@@ -120,6 +120,7 @@ func (s *settingsWin) applyTheme() {
 		return
 	}
 	s.dark, s.themed = dark, true
+	s.closePicker() // reopened in the new colours
 	applyPalette(dark)
 
 	// Title bar: light or dark text and buttons, and the window's own colour
@@ -132,15 +133,11 @@ func (s *settingsWin) applyTheme() {
 	capColor := uint32(colBg.ref())
 	pDwmSetWindowAttribute.Call(s.hwnd, dwmwaCaptionColor, uintptr(unsafe.Pointer(&capColor)), 4)
 
-	// Scroll bars of the lists and the combo box's button and drop-down. The
+	// Scroll bars of the lists. The
 	// colours inside come from WM_CTLCOLOR*. Light removes the dark theme again.
 	for _, c := range s.themedCtls {
 		if dark {
-			name := "DarkMode_Explorer"
-			if c == s.alwaysCombo {
-				name = "DarkMode_CFD"
-			}
-			pSetWindowTheme.Call(c, uintptr(unsafe.Pointer(utf16(name))), 0)
+			pSetWindowTheme.Call(c, uintptr(unsafe.Pointer(utf16("DarkMode_Explorer"))), 0)
 		} else {
 			pSetWindowTheme.Call(c, 0, 0)
 		}
