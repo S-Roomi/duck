@@ -726,9 +726,18 @@ func (s *settingsWin) build() {
 	s.quit = s.button(p, odButton, quitText(), k.rightX(200), k.midY(ctlH), 200, idQuit, &colCard)
 }
 
-// showPage shows page i and hides the others.
+// showPage shows page i and hides the others. Drawing is paused while the
+// controls are swapped, then the page side is repainted in one pass: without
+// that, each control hidden or shown repaints the window on its own and the
+// page flickers. The page list is left alone; it repaints its own selection.
+// Only while the window is on screen: turning drawing back on also marks a
+// hidden window visible, and the first page is set up before it is shown.
 func (s *settingsWin) showPage(i int) {
 	s.page = i
+	visible, _, _ := pIsWindowVisible.Call(s.hwnd)
+	if visible != 0 {
+		pSendMessageW.Call(s.hwnd, wmSetRedraw, 0, 0)
+	}
 	for pi, cs := range s.pages {
 		cmd := uintptr(swHide)
 		if pi == i {
@@ -739,7 +748,12 @@ func (s *settingsWin) showPage(i int) {
 		}
 	}
 	pSendMessageW.Call(s.nav, lbSetCurSel, uintptr(i), 0)
-	pInvalidateRect.Call(s.hwnd, 0, 0)
+	if visible == 0 {
+		return // painted in full when it is shown
+	}
+	pSendMessageW.Call(s.hwnd, wmSetRedraw, 1, 0)
+	r := s.pxRect(sideW, 0, clientW-sideW, clientH)
+	pRedrawWindow.Call(s.hwnd, uintptr(unsafe.Pointer(&r)), 0, rdwInvalidate|rdwErase|rdwAllChildren|rdwUpdateNow)
 }
 
 func (s *settingsWin) fillMonitors() {

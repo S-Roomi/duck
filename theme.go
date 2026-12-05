@@ -19,9 +19,11 @@ var (
 const (
 	dwmwaDarkMode   = 20 // Windows 10 20H1 and later: dark title bar text and buttons
 	wmSettingChange = 0x001A
+	wmSetRedraw     = 0x000B
 
 	rdwInvalidate  = 0x0001
 	rdwErase       = 0x0004
+	rdwUpdateNow   = 0x0100
 	rdwAllChildren = 0x0080
 	rdwFrame       = 0x0400
 
