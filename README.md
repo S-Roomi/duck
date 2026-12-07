@@ -55,7 +55,7 @@ Click the tray icon, choose Settings... from its menu, or run `duck.exe` again t
 | Hide for Apps | The `always_hide` list: pick from the apps that are running, or type a name |
 | Shortcuts | Both shortcuts. Click a box and press the new one: any key, with or without Ctrl, Alt, Shift or Win. Esc cancels, Backspace or Clear turns it off |
 | Monitors | Every monitor or only the app's monitor (`per_monitor`), and the connected monitors |
-| Advanced | `reassert`, the window's theme (`theme`), `poll_ms`, open the config or log, Quit (same as the tray's Quit) |
+| Advanced | The window's theme (`theme`), `poll_ms`, open the config or log, Quit (same as the tray's Quit) |
 
 ### Tray icon
 
@@ -79,7 +79,6 @@ While it runs, Duck shows an icon in the notification area. Hover over it to see
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `per_monitor` | `false` | Hide only the taskbar on the fullscreen app's monitor, instead of every taskbar |
-| `reassert` | `true` | Hide the taskbar again if Explorer shows it while a fullscreen app is in front |
 | `ignore` | `explorer.exe`, `vlc.exe` | Apps that never trigger hiding |
 | `whitelist` | empty | If set, only these apps trigger hiding |
 | `always_hide` | empty | Apps that hide the taskbar whenever they are in front, whatever their window size. Works even if they are not in `whitelist`; `ignore` still wins |

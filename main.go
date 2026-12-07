@@ -24,7 +24,6 @@ const (
 	runSubKey      = `Software\Microsoft\Windows\CurrentVersion\Run`
 	runKeyPath     = `HKCU\` + runSubKey
 	runValueName   = "Duck"
-	reassertLogGap = 10 * time.Second // at most one "came back" log line per gap
 )
 
 var exeDir string
@@ -74,8 +73,6 @@ type tick struct {
 	multi     bool // more than one monitor, so log lines name the monitor
 }
 
-var lastReassertLog time.Time
-
 // desiredHidden says, for each monitor (by device name), whether its taskbar
 // should be hidden right now.
 func desiredHidden(mons []monInfo, t *tick) map[string]bool {
@@ -108,15 +105,8 @@ func (s *monState) step(m monInfo, want bool, t *tick) {
 		if s.applied && !s.forcedHid {
 			s.hiddenFor = t.fg.proc // e.g. one fullscreen app to another
 		}
-		// Explorer shows the taskbar again when it restarts and sometimes on
-		// its own (e.g. opening Start). Hide it again while we own it.
-		if s.applied && s.weHid && t.cfg.Reassert && anyVisible(taskbarsOn(m.handle)) {
-			hideTaskbars(m.handle)
-			if time.Since(lastReassertLog) > reassertLogGap {
-				lastReassertLog = time.Now()
-				log.Println("taskbar came back, hid it again" + where)
-			}
-		}
+		// If Explorer shows the taskbar again (e.g. it restarted), it is left
+		// visible: Duck hides it only when the state changes.
 		return
 	}
 	if want != s.pending {
@@ -159,7 +149,7 @@ func (s *monState) step(m monInfo, want bool, t *tick) {
 		// displays" is off): nothing to hide here, and nothing to own.
 	default:
 		// If no taskbar exists yet (Explorer not running), still take
-		// ownership so reassert hides it once Explorer comes up.
+		// ownership, so leaving the app later is handled as usual.
 		hideTaskbars(m.handle)
 		s.weHid = true
 		if s.forcedHid {
@@ -223,8 +213,8 @@ func run(cfgPath string) {
 		log.Println("could not create the tray icon, running without it")
 	}
 
-	log.Printf("Duck %s watching (poll %dms, enter %dms, leave %dms, per_monitor %v, reassert %v)",
-		versionString(), cfg.PollMs, cfg.EnterDelayMs, cfg.LeaveDelayMs, cfg.PerMonitor, cfg.Reassert)
+	log.Printf("Duck %s watching (poll %dms, enter %dms, leave %dms, per_monitor %v)",
+		versionString(), cfg.PollMs, cfg.EnterDelayMs, cfg.LeaveDelayMs, cfg.PerMonitor)
 
 	for {
 		// Show the current state in the tray tooltip (posted only when it changes).

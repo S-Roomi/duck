@@ -149,7 +149,6 @@ const (
 	idHideHotkeyClear
 	idPerAll
 	idPerOne
-	idReassert
 	idPoll
 	idOpenConfig
 	idOpenLog
@@ -236,19 +235,19 @@ type settingsWin struct {
 	statusTitle, statusSub string // status card text, from statusParts
 	statusDot              rgb
 
-	nav, sidePause                          uintptr
-	pause, force, enter, leave              uintptr
-	autostart                               uintptr
-	ignoreList, whiteList, alwaysList       uintptr
-	ignorePick, whitePick, alwaysPick       *picker                   // app pickers (picker.go)
-	hkBox                                   [len(hotkeySlots)]uintptr // shortcut boxes (shortcutbox.go)
-	hkCard                                  [len(hotkeySlots)]*card   // their cards; the description shows hints
-	hkMsg                                   [len(hotkeySlots)]string  // problem with the last keys pressed in each box
-	hkFocus                                 int                       // shortcut box with the focus, -1 if none
-	hkRecording                             bool                      // that box is taking key presses (Esc and Enter included)
-	perAll, perOne, monList, reassert, poll uintptr
-	quit                                    uintptr
-	themeBtn                                [len(themes)]uintptr // System, Light, Dark
+	nav, sidePause                    uintptr
+	pause, force, enter, leave        uintptr
+	autostart                         uintptr
+	ignoreList, whiteList, alwaysList uintptr
+	ignorePick, whitePick, alwaysPick *picker                   // app pickers (picker.go)
+	hkBox                             [len(hotkeySlots)]uintptr // shortcut boxes (shortcutbox.go)
+	hkCard                            [len(hotkeySlots)]*card   // their cards; the description shows hints
+	hkMsg                             [len(hotkeySlots)]string  // problem with the last keys pressed in each box
+	hkFocus                           int                       // shortcut box with the focus, -1 if none
+	hkRecording                       bool                      // that box is taking key presses (Esc and Enter included)
+	perAll, perOne, monList, poll     uintptr
+	quit                              uintptr
+	themeBtn                          [len(themes)]uintptr // System, Light, Dark
 
 	dark, themed bool        // colours in use; themed once applyTheme has run
 	built        bool        // controls exist
@@ -722,8 +721,6 @@ func (s *settingsWin) build() {
 
 	// Advanced
 	p, y = pageAdvanced, pageY
-	k = s.addCard(p, next(cardH), cardH, "Hide the taskbar again if Explorer brings it back", "For example after Explorer restarts")
-	s.reassert = s.toggle(k, idReassert, c.Reassert)
 	k = s.addCard(p, next(cardH), cardH, "Theme", "Colours of this window")
 	k.ctlW = 3*86 + 2*4
 	for i, label := range [...]string{"System", "Light", "Dark"} {
@@ -1028,10 +1025,6 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 	case id == idAutostart:
 		setAutostart(!s.od[ctl].on)
 		s.setOn(ctl, autostartEnabled()) // show what the registry really says
-	case id == idReassert:
-		s.cfg.Reassert = !s.cfg.Reassert
-		s.setOn(ctl, s.cfg.Reassert)
-		s.save("reassert", s.cfg.Reassert)
 	case id == idPerAll || id == idPerOne:
 		v := id == idPerOne
 		s.setOn(s.perAll, !v)

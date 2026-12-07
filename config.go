@@ -14,7 +14,6 @@ type Config struct {
 	EnterDelayMs int      `json:"enter_delay_ms"` // fullscreen must hold this long before hiding
 	LeaveDelayMs int      `json:"leave_delay_ms"` // non-fullscreen must hold this long before showing
 	PerMonitor   bool     `json:"per_monitor"`    // hide only the taskbar on the fullscreen app's monitor
-	Reassert     bool     `json:"reassert"`       // hide the taskbar again if Explorer brings it back
 	Ignore       []string `json:"ignore"`         // process names that never trigger hiding
 	Whitelist    []string `json:"whitelist"`      // if non-empty, ONLY these processes trigger hiding
 	AlwaysHide   []string `json:"always_hide"`    // these processes hide the taskbar while in front, whatever their window size
@@ -29,7 +28,6 @@ func defaultConfig() Config {
 		EnterDelayMs: 500,
 		LeaveDelayMs: 400,
 		PerMonitor:   false,
-		Reassert:     true,
 		Ignore:       []string{"explorer.exe", "vlc.exe"},
 		Whitelist:    []string{},
 		AlwaysHide:   []string{},
