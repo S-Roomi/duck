@@ -18,7 +18,6 @@ type Config struct {
 	Ignore       []string `json:"ignore"`         // process names that never trigger hiding
 	Whitelist    []string `json:"whitelist"`      // if non-empty, ONLY these processes trigger hiding
 	AlwaysHide   []string `json:"always_hide"`    // these processes hide the taskbar while in front, whatever their window size
-	TrayIcon     bool     `json:"tray_icon"`      // show a notification-area icon; applied on config reload too
 	Hotkey       string   `json:"hotkey"`         // shortcut that toggles Pause, e.g. "ctrl+alt+h"; "" turns it off
 	HideHotkey   string   `json:"hide_hotkey"`    // shortcut that toggles Keep taskbar hidden; "" turns it off
 	Theme        string   `json:"theme"`          // settings window colours: "system", "light" or "dark"
@@ -34,7 +33,6 @@ func defaultConfig() Config {
 		Ignore:       []string{"explorer.exe", "vlc.exe"},
 		Whitelist:    []string{},
 		AlwaysHide:   []string{},
-		TrayIcon:     true,
 		Hotkey:       "ctrl+alt+h",
 		HideHotkey:   "ctrl+alt+t",
 		Theme:        "system",

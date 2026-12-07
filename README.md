@@ -50,7 +50,7 @@ Click the tray icon, choose Settings... from its menu, or run `duck.exe` again t
 
 | Page | What's on it |
 | --- | --- |
-| General | Current state, Pause, Keep taskbar hidden, the delays, Start with Windows, tray icon |
+| General | Current state, Pause, Keep taskbar hidden, the delays, Start with Windows |
 | Apps | The `ignore` and `whitelist` lists: pick from the apps that are running, or type a name |
 | Hide for Apps | The `always_hide` list: pick from the apps that are running, or type a name |
 | Shortcuts | Both shortcuts. Click a box and press the new one: any key, with or without Ctrl, Alt, Shift or Win. Esc cancels, Backspace or Clear turns it off |
@@ -86,7 +86,6 @@ While it runs, Duck shows an icon in the notification area. Hover over it to see
 | `poll_ms` | 300 | How often to check the foreground window |
 | `enter_delay_ms` | 500 | Wait before hiding |
 | `leave_delay_ms` | 400 | Wait before showing |
-| `tray_icon` | `true` | Show the icon in tray |
 | `hotkey` | `"ctrl+alt+h"` | Shortcut that toggles Pause / Resume. Easiest to set in the settings window; by hand, modifiers `ctrl`, `alt`, `shift`, `win` plus a key such as `h`, `5`, `f9`, `space`, `num5` or `semicolon`, joined by `+`. If another app already uses the combination, it is not registered and the log says so |
 | `hide_hotkey` | `"ctrl+alt+t"` | Shortcut that toggles Keep taskbar hidden |
 | `theme` | `"system"` | Settings window colours: `"system"` follows the Windows app mode (light or dark), or `"light"` / `"dark"` |

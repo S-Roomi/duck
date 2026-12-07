@@ -203,8 +203,7 @@ var trayWndProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr) ui
 // startTray creates the notification-area icon on its own OS-locked thread
 // with a message loop. Choosing Quit sets stopEv. It returns a func that
 // removes the icon and ends the thread, and ok=false if the icon could not
-// be created (the watcher keeps running without it). The main loop calls it
-// again when tray_icon is turned back on in config.json.
+// be created (the watcher keeps running without it).
 func startTray(stopEv uintptr) (stop func(), ok bool) {
 	trayStopEv = stopEv
 	ready := make(chan bool, 1)
@@ -221,8 +220,6 @@ func startTray(stopEv uintptr) (stop func(), ok bool) {
 			LpszClassName: utf16(trayClassName),
 		}
 		wc.CbSize = uint32(unsafe.Sizeof(wc))
-		// Fails harmlessly when the tray is started again after tray_icon was
-		// turned off and on: the class from the first start is still registered.
 		pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
 		// A plain hidden top-level window (not message-only), because the popup
@@ -255,7 +252,6 @@ func startTray(stopEv uintptr) (stop func(), ok bool) {
 		if trayIcon != 0 {
 			pDestroyIcon.Call(trayIcon)
 		}
-		// Reset for a later startTray (tray_icon turned on again).
 		trayIcon, trayHwnd = 0, 0
 	}()
 	if !<-ready {
@@ -361,7 +357,7 @@ func showRunningBalloon() {
 
 // notifyRunningInstance is called by a second launch. It finds the running
 // instance's tray window by class and asks it to show the notification.
-// It returns false when there is no tray window (e.g. tray_icon is off).
+// It returns false when there is no tray window.
 func notifyRunningInstance() bool {
 	h := findWindowEx(0, trayClassName)
 	if h == 0 {

@@ -135,7 +135,6 @@ const (
 	idEnter
 	idLeave
 	idAutostart
-	idTray
 	idIgnoreList
 	idIgnoreEdit
 	idIgnoreAdd
@@ -239,7 +238,7 @@ type settingsWin struct {
 
 	nav, sidePause                          uintptr
 	pause, force, enter, leave              uintptr
-	autostart, tray                         uintptr
+	autostart                               uintptr
 	ignoreList, whiteList, alwaysList       uintptr
 	ignorePick, whitePick, alwaysPick       *picker                   // app pickers (picker.go)
 	hkBox                                   [len(hotkeySlots)]uintptr // shortcut boxes (shortcutbox.go)
@@ -658,8 +657,6 @@ func (s *settingsWin) build() {
 	s.leave = msBox(k, c.LeaveDelayMs, idLeave)
 	k = s.addCard(p, next(cardH), cardH, "Start with Windows", "Run Duck when you sign in")
 	s.autostart = s.toggle(k, idAutostart, autostartEnabled())
-	k = s.addCard(p, next(cardH), cardH, "Show the icon in the notification area", "Without it, run duck.exe again to open this window")
-	s.tray = s.toggle(k, idTray, c.TrayIcon)
 
 	// Apps and Hide for Apps: cards holding a list, with Remove at the top
 	// right and a picker (type a name, or pick a running app from its list)
@@ -1031,10 +1028,6 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 	case id == idAutostart:
 		setAutostart(!s.od[ctl].on)
 		s.setOn(ctl, autostartEnabled()) // show what the registry really says
-	case id == idTray:
-		s.cfg.TrayIcon = !s.cfg.TrayIcon
-		s.setOn(ctl, s.cfg.TrayIcon)
-		s.save("tray_icon", s.cfg.TrayIcon)
 	case id == idReassert:
 		s.cfg.Reassert = !s.cfg.Reassert
 		s.setOn(ctl, s.cfg.Reassert)
