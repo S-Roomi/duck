@@ -50,12 +50,12 @@ Click the tray icon, choose Settings... from its menu, or run `duck.exe` again t
 
 | Page | What's on it |
 | --- | --- |
-| General | Current state, Pause, Keep taskbar hidden, the delays, Start with Windows |
+| General | Current state, Pause, Keep taskbar hidden, Start with Windows |
 | Apps | The `ignore` and `whitelist` lists: pick from the apps that are running, or type a name |
 | Hide for Apps | The `always_hide` list: pick from the apps that are running, or type a name |
 | Shortcuts | Both shortcuts. Click a box and press the new one: any key, with or without Ctrl, Alt, Shift or Win. Esc cancels, Backspace or Clear turns it off |
 | Monitors | Every monitor or only the app's monitor (`per_monitor`), and the connected monitors |
-| Advanced | The window's theme (`theme`), `poll_ms`, open the config or log, Quit (same as the tray's Quit) |
+| Advanced | The window's theme (`theme`), the delays (`enter_delay_ms`, `leave_delay_ms`), `poll_ms`, open the config or log, Quit (same as the tray's Quit) |
 
 ### Tray icon
 

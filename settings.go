@@ -650,10 +650,6 @@ func (s *settingsWin) build() {
 		s.addNote(p, x+88, k.midY(20), 30, 20, "ms")
 		return s.edit(p, strconv.Itoa(v), esNumber, x, k.midY(fieldH), 80, id)
 	}
-	k = s.addCard(p, next(cardH), cardH, "Wait before hiding", "How long an app must stay fullscreen first")
-	s.enter = msBox(k, c.EnterDelayMs, idEnter)
-	k = s.addCard(p, next(cardH), cardH, "Wait before showing", "How long after you leave it the taskbar comes back")
-	s.leave = msBox(k, c.LeaveDelayMs, idLeave)
 	k = s.addCard(p, next(cardH), cardH, "Start with Windows", "Run Duck when you sign in")
 	s.autostart = s.toggle(k, idAutostart, autostartEnabled())
 
@@ -727,6 +723,10 @@ func (s *settingsWin) build() {
 		s.themeBtn[i] = s.button(p, odSegment, label, k.rightX(k.ctlW)+i*90, k.midY(ctlH), 86, idThemeSystem+i, &colCard)
 		s.od[s.themeBtn[i]].on = themes[i] == normTheme(c.Theme)
 	}
+	k = s.addCard(p, next(cardH), cardH, "Wait before hiding", "How long an app must stay fullscreen first")
+	s.enter = msBox(k, c.EnterDelayMs, idEnter)
+	k = s.addCard(p, next(cardH), cardH, "Wait before showing", "How long after you leave it the taskbar comes back")
+	s.leave = msBox(k, c.LeaveDelayMs, idLeave)
 	k = s.addCard(p, next(cardH), cardH, "Check the front window every", "Lower reacts sooner; at least 50")
 	s.poll = msBox(k, c.PollMs, idPoll)
 	k = s.addCard(p, next(cardH), cardH, "Settings and log", "config.json and duck.log, next to duck.exe")
