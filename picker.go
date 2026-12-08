@@ -97,6 +97,7 @@ func (s *settingsWin) newPicker(page, x, y, w, editID, arrowID int) *picker {
 	e := s.add(page, "EDIT", "", esLowercase|esAutoHScroll|wsTabStop|wsGroup, 0,
 		x+10, y+6, w-20-pickerArrowW, fieldH-11, editID)
 	pSendMessageW.Call(e, emSetLimitText, 260, 0)
+	wordDeleteBox(e) // Ctrl+Backspace (textbox.go)
 	pSendMessageW.Call(e, emSetCueBanner, 0, uintptr(unsafe.Pointer(utf16("Pick a running app or type e.g. game.exe"))))
 	s.frames = append(s.frames, frame{e, page, x, y, w, fieldH, false})
 	a := s.add(page, "BUTTON", "", bsOwnerDraw, 0, x+w-pickerArrowW-4, y+4, pickerArrowW, fieldH-8, arrowID)

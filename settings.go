@@ -613,6 +613,9 @@ func (s *settingsWin) button(page int, kind int, text string, x, y, w, id int, b
 func (s *settingsWin) edit(page int, text string, style uint32, x, y, w, id int) uintptr {
 	c := s.add(page, "EDIT", text, style|esAutoHScroll|wsTabStop|wsGroup, 0, x+10, y+6, w-20, fieldH-11, id)
 	pSendMessageW.Call(c, emSetLimitText, 64, 0)
+	if style&esReadOnly == 0 {
+		wordDeleteBox(c) // Ctrl+Backspace (textbox.go)
+	}
 	s.frames = append(s.frames, frame{c, page, x, y, w, fieldH, false})
 	return c
 }
