@@ -655,6 +655,15 @@ func (s *settingsWin) build() {
 	}
 	k = s.addCard(p, next(cardH), cardH, "Start with Windows", "Run Duck when you sign in")
 	s.autostart = s.toggle(k, idAutostart, autostartEnabled())
+	k = s.addCard(p, next(cardH), cardH, "Theme", "Colours of this window")
+	k.ctlW = 3*86 + 2*4
+	for i, label := range [...]string{"System", "Light", "Dark"} {
+		s.themeBtn[i] = s.button(p, odSegment, label, k.rightX(k.ctlW)+i*90, k.midY(ctlH), 86, idThemeSystem+i, &colCard)
+		s.od[s.themeBtn[i]].on = themes[i] == normTheme(c.Theme)
+	}
+	k = s.addCard(p, next(cardH), cardH, "Quit Duck", "Any taskbar Duck hid comes back")
+	k.ctlW = 200
+	s.quit = s.button(p, odButton, quitText(), k.rightX(200), k.midY(ctlH), 200, idQuit, &colCard)
 
 	// Apps and Hide for Apps: cards holding a list, with Remove at the top
 	// right and a picker (type a name, or pick a running app from its list)
@@ -720,12 +729,6 @@ func (s *settingsWin) build() {
 
 	// Advanced
 	p, y = pageAdvanced, pageY
-	k = s.addCard(p, next(cardH), cardH, "Theme", "Colours of this window")
-	k.ctlW = 3*86 + 2*4
-	for i, label := range [...]string{"System", "Light", "Dark"} {
-		s.themeBtn[i] = s.button(p, odSegment, label, k.rightX(k.ctlW)+i*90, k.midY(ctlH), 86, idThemeSystem+i, &colCard)
-		s.od[s.themeBtn[i]].on = themes[i] == normTheme(c.Theme)
-	}
 	k = s.addCard(p, next(cardH), cardH, "Wait before hiding", "How long an app must stay fullscreen first")
 	s.enter = msBox(k, c.EnterDelayMs, idEnter)
 	k = s.addCard(p, next(cardH), cardH, "Wait before showing", "How long after you leave it the taskbar comes back")
@@ -736,9 +739,6 @@ func (s *settingsWin) build() {
 	k.ctlW = 110 + 6 + 120
 	s.button(p, odButton, "Open log", k.rightX(110), k.midY(ctlH), 110, idOpenLog, &colCard)
 	s.button(p, odButton, "Open config", k.rightX(110)-6-120, k.midY(ctlH), 120, idOpenConfig, &colCard)
-	k = s.addCard(p, next(cardH), cardH, "Quit Duck", "Any taskbar Duck hid comes back")
-	k.ctlW = 200
-	s.quit = s.button(p, odButton, quitText(), k.rightX(200), k.midY(ctlH), 200, idQuit, &colCard)
 }
 
 // showPage shows page i and hides the others. Drawing is paused while the
