@@ -6,7 +6,7 @@ Used to be named ATH
 ## Features
 
 - Hides the taskbar while a fullscreen or borderless app is in front, and brings it back when you leave
-- Every monitor, or only the fullscreen app's monitor (`per_monitor`)
+- Every monitor, or only the fullscreen app's monitor (`per_monitor`, in `config.json` for now)
 - Apps you pick can hide the taskbar whenever they are in front, even in a normal window (`always_hide`)
 - Maximized windows don't count, even with "Automatically hide the taskbar" on
 - Start, Search and flyouts still bring the taskbar back
@@ -14,6 +14,10 @@ Used to be named ATH
 - A settings window for every option, no need to edit `config.json` by hand
 - Never leaves the taskbar hidden: it only restores what it hid, and fixes it after a crash
 - No install, no dependencies, safe with anti-cheat (no hooks or injection)
+
+## Planned
+
+- A Monitors page in the settings window: choose every monitor or only the fullscreen app's monitor (`per_monitor`), and see the connected monitors
 
 ## Download
 
@@ -54,7 +58,6 @@ Click the tray icon, choose Settings... from its menu, or run `duck.exe` again t
 | Apps | The `ignore` and `whitelist` lists: pick from the apps that are running, or type a name |
 | Hide for Apps | The `always_hide` list: pick from the apps that are running, or type a name |
 | Shortcuts | Both shortcuts. Click a box and press the new one: any key, with or without Ctrl, Alt, Shift or Win. Esc cancels, Backspace or Clear turns it off |
-| Monitors | Every monitor or only the app's monitor (`per_monitor`), and the connected monitors |
 | Advanced | The delays (`enter_delay_ms`, `leave_delay_ms`), `poll_ms`, open the config or log |
 
 ### Tray icon
@@ -78,7 +81,7 @@ While it runs, Duck shows an icon in the notification area. Hover over it to see
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `per_monitor` | `false` | Hide only the taskbar on the fullscreen app's monitor, instead of every taskbar |
+| `per_monitor` | `false` | Hide only the taskbar on the fullscreen app's monitor, instead of every taskbar. Not in the settings window yet |
 | `ignore` | `explorer.exe`, `vlc.exe` | Apps that never trigger hiding |
 | `whitelist` | empty | If set, only these apps trigger hiding |
 | `always_hide` | empty | Apps that hide the taskbar whenever they are in front, whatever their window size. Works even if they are not in `whitelist`; `ignore` still wins |

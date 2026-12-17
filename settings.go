@@ -83,12 +83,10 @@ const (
 	esLowercase       = 0x0010
 	lbsNotify         = 0x0001
 	lbsNoIntegralH    = 0x0100
-	lbsNoSel          = 0x4000
 	ssNoPrefix        = 0x0080 // show "&" in app names literally
 
 	wmPaint            = 0x000F
 	wmSetFont          = 0x0030
-	wmDisplayChange    = 0x007E
 	wmSetIcon          = 0x0080
 	wmCommand          = 0x0111
 	wmTimer            = 0x0113
@@ -147,8 +145,6 @@ const (
 	idHideHotkey
 	idHotkeyClear
 	idHideHotkeyClear
-	idPerAll
-	idPerOne
 	idPoll
 	idOpenConfig
 	idOpenLog
@@ -167,14 +163,13 @@ const (
 )
 
 // The pages, in the order of the list on the left.
-var settingsPages = [...]string{"General", "Apps", "Hide for Apps", "Shortcuts", "Monitors", "Advanced"}
+var settingsPages = [...]string{"General", "Apps", "Hide for Apps", "Shortcuts", "Advanced"}
 
 const (
 	pageGeneral = iota
 	pageApps
 	pageAlways
 	pageShortcuts
-	pageMonitors
 	pageAdvanced
 )
 
@@ -245,7 +240,7 @@ type settingsWin struct {
 	hkMsg                             [len(hotkeySlots)]string  // problem with the last keys pressed in each box
 	hkFocus                           int                       // shortcut box with the focus, -1 if none
 	hkRecording                       bool                      // that box is taking key presses (Esc and Enter included)
-	perAll, perOne, monList, poll     uintptr
+	poll                              uintptr
 	quit                              uintptr
 	themeBtn                          [len(themes)]uintptr // System, Light, Dark
 
@@ -443,9 +438,6 @@ var settingsWndProc = syscall.NewCallback(func(hwnd, msg, wParam, lParam uintptr
 		return 0
 	case wmSettingChange:
 		s.applyTheme() // the Windows app mode may have changed; no-op if not
-		return 0
-	case wmDisplayChange:
-		s.fillMonitors()
 		return 0
 	case wmPaint:
 		var ps paintStruct
@@ -715,18 +707,6 @@ func (s *settingsWin) build() {
 	s.addNote(p, pageX+4, y+6, pageW-8, 40, "Click a box and press the new shortcut. Any key works, with or without "+
 		"Ctrl, Alt, Shift or Win. Esc cancels; Backspace or Clear turns the shortcut off.")
 
-	// Monitors
-	p, y = pageMonitors, pageY
-	k = s.addCard(p, next(cardH), cardH, "Which taskbars to hide", "When an app goes fullscreen")
-	segX := k.rightX(150 + 130 + 4)
-	k.ctlW = 150 + 130 + 4
-	s.perAll = s.button(p, odSegment, "Every monitor", segX, k.midY(ctlH), 130, idPerAll, &colCard)
-	s.perOne = s.button(p, odSegment, "The app's monitor only", segX+134, k.midY(ctlH), 150, idPerOne, &colCard)
-	s.od[s.perAll].on, s.od[s.perOne].on = !c.PerMonitor, c.PerMonitor
-	k = s.addCard(p, next(58+120+pad), 58+120+pad, "Connected monitors", "As Windows names them")
-	s.monList = s.list(p, k.x+pad, k.y+58, k.w-2*pad, 120, 0, lbsNoSel)
-	s.fillMonitors()
-
 	// Advanced
 	p, y = pageAdvanced, pageY
 	k = s.addCard(p, next(cardH), cardH, "Wait before hiding", "How long an app must stay fullscreen first")
@@ -770,13 +750,6 @@ func (s *settingsWin) showPage(i int) {
 	pSendMessageW.Call(s.hwnd, wmSetRedraw, 1, 0)
 	r := s.pxRect(sideW, 0, clientW-sideW, clientH)
 	pRedrawWindow.Call(s.hwnd, uintptr(unsafe.Pointer(&r)), 0, rdwInvalidate|rdwErase|rdwAllChildren|rdwUpdateNow)
-}
-
-func (s *settingsWin) fillMonitors() {
-	pSendMessageW.Call(s.monList, lbResetContent, 0, 0)
-	for _, m := range listMonitors(true) {
-		pSendMessageW.Call(s.monList, lbAddString, 0, uintptr(unsafe.Pointer(utf16(m.String()))))
-	}
 }
 
 // ---------------------------------------------------------------- painting
@@ -1028,14 +1001,6 @@ func (s *settingsWin) command(id, code int, ctl uintptr) {
 	case id == idAutostart:
 		setAutostart(!s.od[ctl].on)
 		s.setOn(ctl, autostartEnabled()) // show what the registry really says
-	case id == idPerAll || id == idPerOne:
-		v := id == idPerOne
-		s.setOn(s.perAll, !v)
-		s.setOn(s.perOne, v)
-		if v != s.cfg.PerMonitor {
-			s.cfg.PerMonitor = v
-			s.save("per_monitor", v)
-		}
 	case id >= idThemeSystem && id <= idThemeDark:
 		t := themes[id-idThemeSystem]
 		for i, b := range s.themeBtn {
